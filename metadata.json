@@ -1,0 +1,6 @@
+{
+  "name": "INGRAIN – Project Registration Portal",
+  "description": "Professional project registration portal for INGRAIN Business Development team to register clients, projects, sales opportunities, and commercial details.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

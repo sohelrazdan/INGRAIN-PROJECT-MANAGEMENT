@@ -1,0 +1,199 @@
+{
+  "entities": {
+    "Project": {
+      "title": "Project",
+      "description": "Registered project record with client, site, BD, and commercial information",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "description": "Human-readable unique registration ID e.g. ING-PRJ-2026-00001"
+        },
+        "clientName": {
+          "type": "string",
+          "description": "Client or developer company name"
+        },
+        "clientRepresentatives": {
+          "type": "array",
+          "description": "List of client representatives with name and email"
+        },
+        "repeatClient": {
+          "type": "string",
+          "description": "Yes or No"
+        },
+        "location": {
+          "type": "string",
+          "description": "Locality or address"
+        },
+        "city": {
+          "type": "string",
+          "description": "Project city"
+        },
+        "projectType": {
+          "type": "string",
+          "description": "Primary project type"
+        },
+        "subType": {
+          "type": "string",
+          "description": "Project sub type"
+        },
+        "sector": {
+          "type": "string",
+          "description": "Client sector"
+        },
+        "services": {
+          "type": "array",
+          "description": "List of selected services"
+        },
+        "scale": {
+          "type": "string",
+          "description": "Scale classification"
+        },
+        "plotAreaValue": {
+          "type": "number",
+          "description": "Plot area numeric value"
+        },
+        "plotAreaUnit": {
+          "type": "string",
+          "description": "Plot area unit"
+        },
+        "source": {
+          "type": "string",
+          "description": "Optional referral source name"
+        },
+        "sourcePercentage": {
+          "type": "number",
+          "description": "Source commission percentage"
+        },
+        "bdTeam": {
+          "type": "string",
+          "description": "BD Team A, B, or C"
+        },
+        "salesCategory": {
+          "type": "string",
+          "description": "Sales Category classification"
+        },
+        "feeType": {
+          "type": "string",
+          "description": "Fee structure type"
+        },
+        "tenureYears": {
+          "type": "number",
+          "description": "Project tenure in years"
+        },
+        "totalFees": {
+          "type": "number",
+          "description": "Total professional fee / contract value in INR"
+        },
+        "feesReceivedTillDate": {
+          "type": "number",
+          "description": "Total fees received so far in INR"
+        },
+        "balanceRemaining": {
+          "type": "number",
+          "description": "Remaining fees balance in INR"
+        },
+        "payments": {
+          "type": "array",
+          "description": "Array of payment milestone records"
+        },
+        "team": {
+          "type": "string",
+          "description": "Assigned team"
+        },
+        "fsiValue": {
+          "type": "number",
+          "description": "FSI numeric value"
+        },
+        "fsiUnit": {
+          "type": "string",
+          "description": "FSI unit"
+        },
+        "status": {
+          "type": "string",
+          "description": "Immediate status or action"
+        },
+        "freePitching": {
+          "type": "string",
+          "description": "Free pitching Yes or No"
+        },
+        "partnerInCharge": {
+          "type": "string",
+          "description": "Partner in charge"
+        },
+        "advanceAmount": {
+          "type": "number",
+          "description": "Approximate advance amount in INR"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp of creation"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of last update"
+        }
+      },
+      "required": [
+        "projectId",
+        "clientName",
+        "repeatClient",
+        "projectType",
+        "bdTeam",
+        "status"
+      ]
+    },
+    "SalesCategory": {
+      "title": "SalesCategory",
+      "description": "Configurable sales category option",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Category name"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp"
+        }
+      },
+      "required": ["name"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Authorized administrator user profile",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Admin email address"
+        },
+        "role": {
+          "type": "string",
+          "description": "Role identifier"
+        }
+      },
+      "required": ["email", "role"]
+    }
+  },
+  "firestore": {
+    "/projects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/Project"
+      },
+      "description": "Collection of all submitted project registrations"
+    },
+    "/sales_categories/{categoryId}": {
+      "schema": {
+        "$ref": "#/entities/SalesCategory"
+      },
+      "description": "Collection of configured sales categories"
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/Admin"
+      },
+      "description": "Collection of authorized administrators"
+    }
+  }
+}
