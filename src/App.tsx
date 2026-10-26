@@ -8,16 +8,22 @@ import {
   deleteDoc,
   getDocs,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase.ts';
-import { ProjectRecord, ProjectRegistrationFormData, SalesCategoryRecord } from './types.ts';
-import { generateProjectId } from './utils/formatters.ts';
+import { db, handleFirestoreError, OperationType, sanitizeForFirestore } from './firebase.ts';
+import { ProjectRecord, ProjectRegistrationFormData, SalesCategoryRecord, UserSession } from './types.ts';
+import { generateProjectId, calculateProjectFinancials } from './utils/formatters.ts';
+import { logAuditAction, seedInitialUsersIfNeeded } from './utils/authSecurity.ts';
 import { RegistrationForm } from './components/RegistrationForm.tsx';
-import { AdminLoginModal } from './components/AdminLoginModal.tsx';
+import { TeamLoginModal } from './components/TeamLoginModal.tsx';
 import { AdminDashboard } from './components/AdminDashboard.tsx';
 import { EditProjectModal } from './components/EditProjectModal.tsx';
 import { ProjectDetailsModal } from './components/ProjectDetailsModal.tsx';
 import { SalesCategoryManagerModal } from './components/SalesCategoryManagerModal.tsx';
 import { ExcelImportModal } from './components/ExcelImportModal.tsx';
+import { TeamManagementModal } from './components/TeamManagementModal.tsx';
+import { ChangePasswordModal } from './components/ChangePasswordModal.tsx';
+import { ContractViewerModal } from './components/ContractViewerModal.tsx';
+import { ContractSyncModal } from './components/ContractSyncModal.tsx';
+import { ContractIntegrationSettingsModal } from './components/ContractIntegrationSettingsModal.tsx';
 import { IngrainLogo } from './components/IngrainLogo.tsx';
 import { Lock, ShieldCheck, CheckCircle2 } from 'lucide-react';
 
@@ -25,11 +31,39 @@ export default function App() {
   // Application View: 'public' or 'admin'
   const [currentView, setCurrentView] = useState<'public' | 'admin'>('public');
 
-  // Admin authentication state
-  const [adminUser, setAdminUser] = useState<string | null>(() => {
-    return sessionStorage.getItem('ingrain_admin_session');
+  // Authenticated User Session State
+  const [userSession, setUserSession] = useState<UserSession | null>(() => {
+    const saved = sessionStorage.getItem('ingrain_user_session');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return null;
+      }
+    }
+    // Backward compatibility for legacy session
+    const legacyAdmin = sessionStorage.getItem('ingrain_admin_session');
+    if (legacyAdmin) {
+      return {
+        id: 'admin-legacy',
+        email: legacyAdmin,
+        fullName: 'Kiran Kale',
+        role: 'Admin',
+        status: 'Active',
+        mustChangePassword: false,
+      };
+    }
+    return null;
   });
+
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+  const [isTeamManagementModalOpen, setIsTeamManagementModalOpen] = useState(false);
+  const [isChangePasswordModalOpen, setIsChangePasswordModalOpen] = useState(false);
+
+  // Contract Integration Modals & State
+  const [selectedContractIdForViewer, setSelectedContractIdForViewer] = useState<string | null>(null);
+  const [isContractIntegrationSettingsOpen, setIsContractIntegrationSettingsOpen] = useState(false);
+  const [projectForContractSync, setProjectForContractSync] = useState<ProjectRecord | null>(null);
 
   // Firestore Data State
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
@@ -51,7 +85,56 @@ export default function App() {
   };
 
   // -------------------------------------------------------------
-  // Real-time Firestore Subscriptions
+  // Seed Users on Initial Boot
+  // -------------------------------------------------------------
+  useEffect(() => {
+    seedInitialUsersIfNeeded();
+  }, []);
+
+  // -------------------------------------------------------------
+  // Real-time Session Validation (Instant Deactivation / Role Sync)
+  // -------------------------------------------------------------
+  useEffect(() => {
+    if (!userSession?.id || userSession.id === 'admin-legacy') return;
+
+    const unsub = onSnapshot(
+      doc(db, 'users', userSession.id),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          if (data.status === 'Deactivated' || data.status === 'Archived') {
+            handleLogout();
+            showNotification('Your account has been deactivated. Please contact an Administrator.', 'error');
+            return;
+          }
+
+          if (
+            data.role !== userSession.role ||
+            data.fullName !== userSession.fullName ||
+            data.mustChangePassword !== userSession.mustChangePassword
+          ) {
+            const updated: UserSession = {
+              ...userSession,
+              role: data.role,
+              fullName: data.fullName,
+              status: data.status,
+              mustChangePassword: !!data.mustChangePassword,
+            };
+            setUserSession(updated);
+            sessionStorage.setItem('ingrain_user_session', JSON.stringify(updated));
+          }
+        }
+      },
+      (err) => {
+        console.warn('Session watch note:', err);
+      }
+    );
+
+    return () => unsub();
+  }, [userSession?.id]);
+
+  // -------------------------------------------------------------
+  // Real-time Firestore Subscriptions for Projects & Categories
   // -------------------------------------------------------------
   useEffect(() => {
     const projectsPath = 'projects';
@@ -67,6 +150,8 @@ export default function App() {
           fetchedProjects.push({
             id: docSnap.id,
             projectId: data.projectId || `ING-PRJ-${docSnap.id.slice(0, 6)}`,
+            projectCode: data.projectCode || '',
+            projectName: data.projectName || '',
             clientName: data.clientName || '',
             clientRepresentatives: data.clientRepresentatives || [],
             repeatClient: data.repeatClient || 'No',
@@ -82,16 +167,25 @@ export default function App() {
             source: data.source || '',
             sourcePercentage: data.sourcePercentage !== undefined ? data.sourcePercentage : '',
             bdTeam: data.bdTeam || 'A',
+            bdPercentage: data.bdPercentage !== undefined ? data.bdPercentage : '',
             salesCategory: data.salesCategory || '',
             feeType: data.feeType || '',
             tenureYears: data.tenureYears !== undefined ? data.tenureYears : '',
+            manHoursAllowed: data.manHoursAllowed !== undefined ? data.manHoursAllowed : '',
             totalFees: data.totalFees !== undefined ? data.totalFees : '',
             historicalFeesReceived: data.historicalFeesReceived !== undefined ? data.historicalFeesReceived : '',
             feesReceivedTillDate: data.feesReceivedTillDate !== undefined ? data.feesReceivedTillDate : '',
             balanceRemaining: data.balanceRemaining !== undefined ? data.balanceRemaining : '',
-            paymentStatus: data.paymentStatus,
+            paymentStatus: data.paymentStatus || 'Not Invoiced',
             payments: data.payments || [],
+            associateFees: data.associateFees || [],
             isHistoricalImport: data.isHistoricalImport || false,
+            startDate: data.startDate,
+            workCompletionPercentage: data.workCompletionPercentage !== undefined ? data.workCompletionPercentage : 0,
+            progressHistory: data.progressHistory || [],
+            manHoursConsumed: data.manHoursConsumed !== undefined ? data.manHoursConsumed : 0,
+            manHoursLogs: data.manHoursLogs || [],
+            expenses: data.expenses || [],
             team: data.team || '',
             fsiValue: data.fsiValue !== undefined ? data.fsiValue : '',
             fsiUnit: data.fsiUnit || 'Sq. Ft.',
@@ -99,6 +193,13 @@ export default function App() {
             freePitching: data.freePitching || 'No',
             partnerInCharge: data.partnerInCharge || 'Kiran Kale',
             advanceAmount: data.advanceAmount !== undefined ? data.advanceAmount : 0,
+            contractStatus: data.contractStatus || 'Not Sent to Contract',
+            contractId: data.contractId || '',
+            contractUrl: data.contractUrl || '',
+            contractSentAt: data.contractSentAt || '',
+            contractLastSyncedAt: data.contractLastSyncedAt || '',
+            contractSyncHistory: data.contractSyncHistory || [],
+            contractSnapshot: data.contractSnapshot || undefined,
             createdAt: data.createdAt || new Date().toISOString(),
             updatedAt: data.updatedAt,
           });
@@ -144,184 +245,63 @@ export default function App() {
   }, []);
 
   // -------------------------------------------------------------
-  // Seed initial sample project registrations if database is empty
-  // -------------------------------------------------------------
-  useEffect(() => {
-    const seedInitialDataIfNeeded = async () => {
-      try {
-        const snap = await getDocs(collection(db, 'projects'));
-        if (snap.empty) {
-          const sampleProjects = [
-            {
-              projectId: 'ING-PRJ-2026-00001',
-              clientName: 'Prestige Estates Projects Ltd',
-              clientRepresentatives: [
-                { id: 'rep-1', name: 'Rajesh Nair', email: 'rajesh.nair@prestigeconstructions.com' },
-                { id: 'rep-2', name: 'Pooja Hegde', email: 'pooja.h@prestigeconstructions.com' },
-              ],
-              repeatClient: 'Yes',
-              location: 'Whitefield',
-              city: 'Bengaluru',
-              projectType: 'Commercial',
-              subType: 'IT Park',
-              sector: 'Real Estate',
-              services: ['Architecture Design (AD)', 'Comprehensive Design (CD)', 'MEPF', 'Landscape (LS)'],
-              scale: 'Large',
-              plotAreaValue: 450000,
-              plotAreaUnit: 'Sq. Ft.',
-              source: 'Direct Business Development',
-              sourcePercentage: 0,
-              bdTeam: 'A',
-              salesCategory: 'Strategic Anchor',
-              feeType: 'On Carpet',
-              tenureYears: 2,
-              totalFees: 4500000,
-              feesReceivedTillDate: 2500000,
-              balanceRemaining: 2000000,
-              payments: [
-                {
-                  id: 'pay-sample-1',
-                  amount: 2500000,
-                  date: '2026-03-10',
-                  remarks: 'Mobilization advance against invoice #ING-01',
-                  recordedBy: 'Kiran Kale',
-                  createdAt: new Date().toISOString(),
-                },
-              ],
-              team: 'Team 3',
-              fsiValue: 3.5,
-              fsiUnit: 'Sq. Ft.',
-              status: 'Confirmed Appointment (CA)',
-              freePitching: 'No',
-              partnerInCharge: 'Kiran Kale',
-              advanceAmount: 2500000,
-              createdAt: new Date(Date.now() - 86400000 * 5).toISOString(),
-            },
-            {
-              projectId: 'ING-PRJ-2026-00002',
-              clientName: 'Godrej Properties Ltd',
-              clientRepresentatives: [
-                { id: 'rep-1', name: 'Vikram Godrej', email: 'vikram.g@godrejproperties.com' },
-              ],
-              repeatClient: 'No',
-              location: 'Bandra Kurla Complex (BKC)',
-              city: 'Mumbai',
-              projectType: 'Mixed Use',
-              subType: 'Residential + Commercial',
-              sector: 'Real Estate',
-              services: ['Master Planning (MP)', 'Architecture Design (AD)', 'Building Information Modelling (BIM)'],
-              scale: 'Large',
-              plotAreaValue: 12.5,
-              plotAreaUnit: 'Acres',
-              source: 'Associate Consultant',
-              sourcePercentage: 5,
-              bdTeam: 'B',
-              salesCategory: 'Prime Luxury',
-              feeType: 'Lumpsum',
-              tenureYears: 3.5,
-              totalFees: 8200000,
-              feesReceivedTillDate: 1800000,
-              balanceRemaining: 6400000,
-              payments: [
-                {
-                  id: 'pay-sample-2',
-                  amount: 1800000,
-                  date: '2026-04-01',
-                  remarks: 'Concept design token deposit',
-                  recordedBy: 'Kiran Kale',
-                  createdAt: new Date().toISOString(),
-                },
-              ],
-              team: 'Team 7',
-              fsiValue: 4.0,
-              fsiUnit: 'Sq. Ft.',
-              status: 'Paid Pitching (PP)',
-              freePitching: 'No',
-              partnerInCharge: 'Abhay Bhonsale',
-              advanceAmount: 1800000,
-              createdAt: new Date(Date.now() - 86400000 * 3).toISOString(),
-            },
-            {
-              projectId: 'ING-PRJ-2026-00003',
-              clientName: 'Maharashtra Industrial Development Corporation (MIDC)',
-              clientRepresentatives: [
-                { id: 'rep-1', name: 'S. K. Deshmukh', email: 'skdeshmukh@midcindia.org' },
-              ],
-              repeatClient: 'Yes',
-              location: 'Chakan Industrial Zone',
-              city: 'Pune',
-              projectType: 'Industrial',
-              subType: 'Logistic park',
-              sector: 'Governmental',
-              services: ['Urban Design (UD)', 'Structure (RCC)', 'Liaisoning (APP)'],
-              scale: 'Large',
-              plotAreaValue: 80,
-              plotAreaUnit: 'Acres',
-              source: 'Government RFP',
-              sourcePercentage: 0,
-              bdTeam: 'C',
-              salesCategory: 'Infrastructure Mandate',
-              feeType: 'On Plot Area',
-              tenureYears: 1.5,
-              totalFees: 2000000,
-              feesReceivedTillDate: 0,
-              balanceRemaining: 2000000,
-              payments: [],
-              team: 'Team 12',
-              fsiValue: 1.5,
-              fsiUnit: 'Sq. Mtr.',
-              status: 'Free Pitching (FP)',
-              freePitching: 'Yes',
-              partnerInCharge: 'Kiran Kale',
-              advanceAmount: 750000,
-              createdAt: new Date(Date.now() - 86400000 * 1).toISOString(),
-            },
-          ];
-
-          for (const item of sampleProjects) {
-            await addDoc(collection(db, 'projects'), item);
-          }
-
-          // Seed initial sales categories
-          const initialCats = ['Strategic Anchor', 'Prime Luxury', 'Infrastructure Mandate', 'Institutional'];
-          for (const name of initialCats) {
-            await addDoc(collection(db, 'sales_categories'), {
-              name,
-              createdAt: new Date().toISOString(),
-            });
-          }
-        }
-      } catch (e) {
-        console.warn('Initial seeding note:', e);
-      }
-    };
-
-    seedInitialDataIfNeeded();
-  }, []);
-
-  // -------------------------------------------------------------
   // Public Form Submission Handler
   // -------------------------------------------------------------
   const handleRegisterProject = async (
-    formData: ProjectRegistrationFormData
-  ): Promise<{ projectId: string }> => {
+    formData: ProjectRegistrationFormData,
+    actionType: 'save' | 'send_to_contract' = 'save'
+  ): Promise<{ projectId: string; id: string; projectRecord?: ProjectRecord }> => {
     const projectsPath = 'projects';
     const newProjectId = generateProjectId(projects.length);
     const nowIso = new Date().toISOString();
 
-    const recordToSave = {
+    const recordToSave = sanitizeForFirestore({
       ...formData,
       projectId: newProjectId,
+      projectCode: formData.projectCode || '',
+      projectName: formData.projectName || '',
       feesReceivedTillDate: 0,
       balanceRemaining: formData.totalFees !== '' ? Number(formData.totalFees) : '',
+      paymentStatus: 'Not Invoiced',
       payments: [],
+      associateFees: [],
+      contractStatus: 'Not Sent to Contract',
+      contractId: '',
+      contractUrl: '',
+      contractSentAt: '',
+      contractLastSyncedAt: '',
+      contractSyncHistory: [],
+      workCompletionPercentage: 0,
+      progressHistory: [],
+      manHoursConsumed: 0,
+      manHoursLogs: [],
+      expenses: [],
       createdAt: nowIso,
       updatedAt: nowIso,
-    };
+    });
 
     try {
-      await addDoc(collection(db, projectsPath), recordToSave);
-      return { projectId: newProjectId };
+      const docRef = await addDoc(collection(db, projectsPath), recordToSave);
+
+      // Audit Log if performed by a logged-in user
+      if (userSession) {
+        await logAuditAction(
+          userSession,
+          'Project Creation',
+          'Project',
+          newProjectId,
+          `Registered project ${newProjectId} (${formData.clientName}) [Action: ${actionType === 'send_to_contract' ? 'Send to Contract' : 'Save'}].`
+        );
+      }
+
+      return {
+        projectId: newProjectId,
+        id: docRef.id,
+        projectRecord: {
+          ...recordToSave,
+          id: docRef.id,
+        } as ProjectRecord,
+      };
     } catch (error) {
       console.error('Failed to save project:', error);
       handleFirestoreError(error, OperationType.CREATE, projectsPath);
@@ -330,17 +310,43 @@ export default function App() {
   };
 
   // -------------------------------------------------------------
-  // Admin Operations: Update, Delete, Categories
+  // Role-Based Project Operations: Update, Delete, Categories
   // -------------------------------------------------------------
   const handleUpdateProject = async (updatedProject: ProjectRecord) => {
+    // RBAC: Director cannot edit
+    if (userSession && userSession.role === 'Director') {
+      showNotification('Permission Denied: Director accounts have read-only authority.', 'error');
+      throw new Error('Permission Denied: Director role is read-only.');
+    }
+
     const projectsPath = 'projects';
     try {
       const docRef = doc(db, projectsPath, updatedProject.id);
       const { id, ...dataToUpdate } = updatedProject;
-      await updateDoc(docRef, {
+
+      // Ensure valid paymentStatus
+      const fin = calculateProjectFinancials(updatedProject);
+      const safePaymentStatus = updatedProject.paymentStatus || fin.paymentStatus || 'Not Invoiced';
+
+      const sanitizedData = sanitizeForFirestore({
         ...dataToUpdate,
+        paymentStatus: safePaymentStatus,
         updatedAt: new Date().toISOString(),
       });
+
+      await updateDoc(docRef, sanitizedData);
+
+      // Audit Log
+      if (userSession) {
+        await logAuditAction(
+          userSession,
+          'Project Editing',
+          'Project',
+          updatedProject.projectId,
+          `Updated project ${updatedProject.projectId} (${updatedProject.clientName}).`
+        );
+      }
+
       showNotification(`Project ${updatedProject.projectId} updated successfully.`);
       if (selectedProjectForView?.id === updatedProject.id) {
         setSelectedProjectForView(updatedProject);
@@ -353,9 +359,25 @@ export default function App() {
   };
 
   const handleDeleteProject = async (projectToDelete: ProjectRecord) => {
+    // RBAC: Only Admin can delete
+    if (!userSession || userSession.role !== 'Admin') {
+      showNotification('Permission Denied: Only Admin can permanently delete projects.', 'error');
+      return;
+    }
+
     const projectsPath = 'projects';
     try {
       await deleteDoc(doc(db, projectsPath, projectToDelete.id));
+
+      // Audit Log
+      await logAuditAction(
+        userSession,
+        'Project Deletion',
+        'Project',
+        projectToDelete.projectId,
+        `Permanently deleted project ${projectToDelete.projectId} (${projectToDelete.clientName}).`
+      );
+
       showNotification(`Project ${projectToDelete.projectId} deleted successfully.`);
       if (selectedProjectForView?.id === projectToDelete.id) {
         setSelectedProjectForView(null);
@@ -367,12 +389,26 @@ export default function App() {
   };
 
   const handleAddSalesCategory = async (name: string) => {
+    if (!userSession || userSession.role !== 'Admin') {
+      showNotification('Permission Denied: Only Admin can modify sales categories.', 'error');
+      return;
+    }
+
     const catPath = 'sales_categories';
     try {
       await addDoc(collection(db, catPath), {
         name,
         createdAt: new Date().toISOString(),
       });
+
+      await logAuditAction(
+        userSession,
+        'Application Settings',
+        'Settings',
+        name,
+        `Added sales category: "${name}".`
+      );
+
       showNotification(`Category "${name}" added.`);
     } catch (error) {
       console.error('Error adding sales category:', error);
@@ -381,9 +417,23 @@ export default function App() {
   };
 
   const handleDeleteSalesCategory = async (id: string) => {
+    if (!userSession || userSession.role !== 'Admin') {
+      showNotification('Permission Denied: Only Admin can modify sales categories.', 'error');
+      return;
+    }
+
     const catPath = 'sales_categories';
     try {
       await deleteDoc(doc(db, catPath, id));
+
+      await logAuditAction(
+        userSession,
+        'Application Settings',
+        'Settings',
+        id,
+        'Removed sales category.'
+      );
+
       showNotification('Category removed.');
     } catch (error) {
       console.error('Error deleting sales category:', error);
@@ -391,35 +441,59 @@ export default function App() {
     }
   };
 
-  // Batch save for Excel import
+  // Batch save for Excel import (Admin Only)
   const handleSaveBatchImport = async (
     newProjects: ProjectRecord[],
     updatedProjects: ProjectRecord[]
   ) => {
+    if (!userSession || userSession.role !== 'Admin') {
+      showNotification('Permission Denied: Only Admin can import Excel data.', 'error');
+      return;
+    }
+
     const projectsPath = 'projects';
     for (const p of newProjects) {
       const { id, ...data } = p;
-      await addDoc(collection(db, projectsPath), data);
+      await addDoc(collection(db, projectsPath), sanitizeForFirestore(data));
     }
     for (const p of updatedProjects) {
       const { id, ...data } = p;
-      await updateDoc(doc(db, projectsPath, id), data);
+      await updateDoc(doc(db, projectsPath, id), sanitizeForFirestore(data));
     }
+
+    await logAuditAction(
+      userSession,
+      'Excel Import',
+      'Project',
+      'Bulk',
+      `Imported ${newProjects.length} new and updated ${updatedProjects.length} projects.`
+    );
+
     showNotification(`Excel Import Complete: ${newProjects.length} added, ${updatedProjects.length} updated.`);
   };
 
   // -------------------------------------------------------------
-  // Admin Authentication Session
+  // Authentication Handlers
   // -------------------------------------------------------------
-  const handleLoginSuccess = (email: string) => {
-    setAdminUser(email);
-    sessionStorage.setItem('ingrain_admin_session', email);
+  const handleLoginSuccess = (session: UserSession) => {
+    setUserSession(session);
+    sessionStorage.setItem('ingrain_user_session', JSON.stringify(session));
     setCurrentView('admin');
-    showNotification('Welcome Kiran Kale. Logged into Admin Dashboard.');
+    showNotification(`Welcome ${session.fullName}. Signed in as ${session.role}.`);
   };
 
   const handleLogout = () => {
-    setAdminUser(null);
+    if (userSession) {
+      logAuditAction(
+        userSession,
+        'User Logout',
+        'User',
+        userSession.id,
+        `${userSession.fullName} logged out.`
+      );
+    }
+    setUserSession(null);
+    sessionStorage.removeItem('ingrain_user_session');
     sessionStorage.removeItem('ingrain_admin_session');
     setCurrentView('public');
     showNotification('Logged out successfully.');
@@ -448,22 +522,22 @@ export default function App() {
       {/* PUBLIC VIEW (Single-page registration form) */}
       {currentView === 'public' ? (
         <div className="flex-1 flex flex-col">
-          {/* Public Header: Left: INGRAIN Official Logo | Right: Admin Login */}
+          {/* Public Header: Left: INGRAIN Official Logo | Right: Team Login */}
           <header className="bg-white border-b border-gray-200 sticky top-0 z-30 shadow-2xs">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-18 sm:h-20 flex items-center justify-between">
               {/* Left: INGRAIN Official Logo */}
               <IngrainLogo size="md" variant="light" showSubtitle={true} />
 
-              {/* Right: Admin Login */}
+              {/* Right: Team Login Button */}
               <div className="flex items-center gap-3">
-                {adminUser ? (
+                {userSession ? (
                   <button
                     type="button"
                     onClick={() => setCurrentView('admin')}
                     className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[#34383B] text-white hover:bg-black text-xs font-semibold shadow-xs transition-colors cursor-pointer"
                   >
                     <ShieldCheck className="w-4 h-4 text-[#FF7900]" />
-                    <span>Open Dashboard</span>
+                    <span>Open Dashboard ({userSession.role})</span>
                   </button>
                 ) : (
                   <button
@@ -471,8 +545,8 @@ export default function App() {
                     onClick={() => setIsLoginModalOpen(true)}
                     className="flex items-center gap-2 px-4 py-2 rounded-lg border border-gray-300 hover:border-[#FF7900] hover:text-[#FF7900] text-[#34383B] text-xs font-semibold transition-all shadow-2xs cursor-pointer bg-white"
                   >
-                    <Lock className="w-3.5 h-3.5" />
-                    <span>Admin Login</span>
+                    <Lock className="w-3.5 h-3.5 text-[#FF7900]" />
+                    <span>Team Login</span>
                   </button>
                 )}
               </div>
@@ -483,7 +557,11 @@ export default function App() {
           <main className="flex-1">
             <RegistrationForm
               salesCategoryOptions={salesCategoryNames}
+              existingProjects={projects}
               onSubmit={handleRegisterProject}
+              onOpenContract={(contractId) => setSelectedContractIdForViewer(contractId)}
+              onOpenIntegrationSettings={() => setIsContractIntegrationSettingsOpen(true)}
+              onUpdateProject={handleUpdateProject}
             />
           </main>
 
@@ -501,12 +579,13 @@ export default function App() {
           </footer>
         </div>
       ) : (
-        /* ADMIN DASHBOARD VIEW */
+        /* DASHBOARD VIEW (Admin / Director / Editor) */
         <div className="flex-1 flex flex-col">
           <AdminDashboard
             projects={projects}
             salesCategories={salesCategories}
-            adminEmail={adminUser || 'Admin'}
+            adminEmail={userSession?.email || 'admin@ingrain.in'}
+            currentUser={userSession || undefined}
             onLogout={handleLogout}
             onOpenNewRegistration={() => setCurrentView('public')}
             onViewProject={(p) => setSelectedProjectForView(p)}
@@ -515,61 +594,141 @@ export default function App() {
             onUpdateProject={handleUpdateProject}
             onOpenSalesCategorySettings={() => setIsSalesCategoryModalOpen(true)}
             onOpenExcelImport={() => setIsExcelImportModalOpen(true)}
+            onOpenTeamManagement={() => setIsTeamManagementModalOpen(true)}
+            onOpenChangePassword={() => setIsChangePasswordModalOpen(true)}
             onRefreshData={() => showNotification('Database synced.')}
+            onOpenContract={(contractId) => setSelectedContractIdForViewer(contractId)}
+            onSyncContract={(p) => setProjectForContractSync(p)}
+            onOpenIntegrationSettings={() => setIsContractIntegrationSettingsOpen(true)}
           />
         </div>
       )}
 
-      {/* Admin Login Modal */}
-      <AdminLoginModal
-        isOpen={isLoginModalOpen}
-        onClose={() => setIsLoginModalOpen(false)}
-        onLoginSuccess={handleLoginSuccess}
-      />
+      {/* Team Login Modal */}
+      {isLoginModalOpen && (
+        <TeamLoginModal
+          isOpen={true}
+          onClose={() => setIsLoginModalOpen(false)}
+          onLoginSuccess={handleLoginSuccess}
+        />
+      )}
 
       {/* Project Details Modal */}
-      <ProjectDetailsModal
-        project={selectedProjectForView}
-        onClose={() => setSelectedProjectForView(null)}
-        onEdit={(p) => {
-          setSelectedProjectForView(null);
-          setSelectedProjectForEdit(p);
-        }}
-        onDelete={(p) => {
-          handleDeleteProject(p);
-          setSelectedProjectForView(null);
-        }}
-        onUpdateProject={handleUpdateProject}
-      />
+      {selectedProjectForView && (
+        <ProjectDetailsModal
+          project={selectedProjectForView}
+          currentUser={userSession || undefined}
+          onClose={() => setSelectedProjectForView(null)}
+          onEdit={(p) => {
+            setSelectedProjectForView(null);
+            setSelectedProjectForEdit(p);
+          }}
+          onDelete={(p) => {
+            handleDeleteProject(p);
+            setSelectedProjectForView(null);
+          }}
+          onUpdateProject={handleUpdateProject}
+          onOpenContract={(contractId) => setSelectedContractIdForViewer(contractId)}
+          onSyncContract={(p) => setProjectForContractSync(p)}
+          onOpenIntegrationSettings={() => setIsContractIntegrationSettingsOpen(true)}
+        />
+      )}
 
       {/* Edit Project Modal */}
-      <EditProjectModal
-        project={selectedProjectForEdit}
-        salesCategoryOptions={salesCategoryNames}
-        onClose={() => setSelectedProjectForEdit(null)}
-        onSave={handleUpdateProject}
-      />
+      {selectedProjectForEdit && (
+        <EditProjectModal
+          project={selectedProjectForEdit}
+          salesCategoryOptions={salesCategoryNames}
+          existingProjects={projects}
+          onClose={() => setSelectedProjectForEdit(null)}
+          onSave={handleUpdateProject}
+          onSyncContract={(p) => setProjectForContractSync(p)}
+        />
+      )}
 
       {/* Sales Category Manager Modal */}
-      <SalesCategoryManagerModal
-        isOpen={isSalesCategoryModalOpen}
-        categories={salesCategories}
-        onClose={() => setIsSalesCategoryModalOpen(false)}
-        onAddCategory={handleAddSalesCategory}
-        onDeleteCategory={handleDeleteSalesCategory}
-      />
+      {isSalesCategoryModalOpen && (
+        <SalesCategoryManagerModal
+          isOpen={true}
+          categories={salesCategories}
+          onClose={() => setIsSalesCategoryModalOpen(false)}
+          onAddCategory={handleAddSalesCategory}
+          onDeleteCategory={handleDeleteSalesCategory}
+        />
+      )}
 
       {/* Excel Import Modal */}
-      <ExcelImportModal
-        isOpen={isExcelImportModalOpen}
-        existingProjects={projects}
-        onClose={() => setIsExcelImportModalOpen(false)}
-        onImportComplete={(count) => {
-          showNotification(`Imported ${count} project records from Excel.`);
-          setIsExcelImportModalOpen(false);
-        }}
-        onSaveBatch={handleSaveBatchImport}
-      />
+      {isExcelImportModalOpen && (
+        <ExcelImportModal
+          isOpen={true}
+          existingProjects={projects}
+          onClose={() => setIsExcelImportModalOpen(false)}
+          onImportComplete={(count) => {
+            showNotification(`Imported ${count} project records from Excel.`);
+            setIsExcelImportModalOpen(false);
+          }}
+          onSaveBatch={handleSaveBatchImport}
+        />
+      )}
+
+      {/* Team Management Modal (Admin Only) */}
+      {isTeamManagementModalOpen && userSession && userSession.role === 'Admin' && (
+        <TeamManagementModal
+          isOpen={true}
+          currentUser={userSession}
+          onClose={() => setIsTeamManagementModalOpen(false)}
+        />
+      )}
+
+      {/* Change Password Modal (Voluntary or Mandatory upon First Login) */}
+      {userSession && (isChangePasswordModalOpen || !!userSession.mustChangePassword) && (
+        <ChangePasswordModal
+          isOpen={true}
+          currentUser={userSession}
+          isMandatoryChange={!!userSession.mustChangePassword}
+          onClose={() => setIsChangePasswordModalOpen(false)}
+          onSuccess={(updatedSession) => {
+            setUserSession(updatedSession);
+            showNotification('Password updated successfully.');
+          }}
+        />
+      )}
+
+      {/* Contract Viewer Modal */}
+      {selectedContractIdForViewer && (
+        <ContractViewerModal
+          isOpen={true}
+          contractId={selectedContractIdForViewer}
+          onClose={() => setSelectedContractIdForViewer(null)}
+          onStatusUpdated={(cid, newStatus) => {
+            showNotification(`Contract ${cid} status updated: ${newStatus}`);
+          }}
+        />
+      )}
+
+      {/* Contract Sync Comparison Diff Modal */}
+      {projectForContractSync && (
+        <ContractSyncModal
+          isOpen={true}
+          project={projectForContractSync}
+          onClose={() => setProjectForContractSync(null)}
+          onSyncSuccess={(updatedProj) => {
+            showNotification(`Successfully synced project ${updatedProj.projectId} with Contract Portal.`);
+            if (selectedProjectForView?.id === updatedProj.id) {
+              setSelectedProjectForView(updatedProj);
+            }
+          }}
+        />
+      )}
+
+      {/* Contract Integration Configuration Settings Modal */}
+      {isContractIntegrationSettingsOpen && (
+        <ContractIntegrationSettingsModal
+          isOpen={true}
+          onClose={() => setIsContractIntegrationSettingsOpen(false)}
+          currentUserRole={userSession?.role || 'Admin'}
+        />
+      )}
     </div>
   );
 }

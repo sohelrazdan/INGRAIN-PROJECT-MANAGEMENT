@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { ProjectRecord, DashboardFilterState, SalesCategoryRecord, ProjectPayment } from '../types.ts';
+import { ProjectRecord, DashboardFilterState, SalesCategoryRecord, ProjectPayment, UserSession } from '../types.ts';
 import {
   PROJECT_TYPES,
   SUB_TYPES,
@@ -11,7 +11,13 @@ import {
   STATUS_OPTIONS,
   PARTNER_IN_CHARGE_OPTIONS,
 } from '../constants.ts';
-import { formatINR, formatDateTime, formatDateOnly, calculateProjectFinancials } from '../utils/formatters.ts';
+import {
+  formatINR,
+  formatDateTime,
+  formatDateOnly,
+  calculateProjectFinancials,
+  calculateProjectCommercialAndJourneyAnalysis,
+} from '../utils/formatters.ts';
 import { exportProjectsToExcel } from '../utils/excelExport.ts';
 import {
   Search,
@@ -36,12 +42,24 @@ import {
   Calendar,
   Clock,
   Save,
+  Compass,
+  Hourglass,
+  Receipt,
+  PieChart,
+  Activity,
+  Users,
+  KeyRound,
+  Shield,
+  FileCheck2,
+  ExternalLink,
 } from 'lucide-react';
+import { getContractStatusBadge } from '../services/contractIntegrationService.ts';
 
 interface AdminDashboardProps {
   projects: ProjectRecord[];
   salesCategories: SalesCategoryRecord[];
   adminEmail: string;
+  currentUser?: UserSession;
   onLogout: () => void;
   onOpenNewRegistration: () => void;
   onViewProject: (project: ProjectRecord) => void;
@@ -50,13 +68,19 @@ interface AdminDashboardProps {
   onUpdateProject: (project: ProjectRecord) => Promise<void>;
   onOpenSalesCategorySettings: () => void;
   onOpenExcelImport?: () => void;
+  onOpenTeamManagement?: () => void;
+  onOpenChangePassword?: () => void;
   onRefreshData: () => void;
+  onOpenContract?: (contractId: string) => void;
+  onSyncContract?: (project: ProjectRecord) => void;
+  onOpenIntegrationSettings?: () => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   projects,
   salesCategories,
   adminEmail,
+  currentUser,
   onLogout,
   onOpenNewRegistration,
   onViewProject,
@@ -65,8 +89,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onUpdateProject,
   onOpenSalesCategorySettings,
   onOpenExcelImport,
+  onOpenTeamManagement,
+  onOpenChangePassword,
   onRefreshData,
+  onOpenContract,
+  onSyncContract,
+  onOpenIntegrationSettings,
 }) => {
+  const currentRole = currentUser?.role || 'Admin';
+  const isAdmin = currentRole === 'Admin';
+  const isDirector = currentRole === 'Director';
+  const isEditor = currentRole === 'Editor';
+  const canEdit = isAdmin || isEditor;
+  const canDelete = isAdmin;
   // Filter States
   const [filters, setFilters] = useState<DashboardFilterState>({
     searchQuery: '',
@@ -88,7 +123,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Sorting
   const [sortField, setSortField] = useState<
-    'createdAt' | 'projectId' | 'clientName' | 'totalFees' | 'advanceAmount'
+    | 'createdAt'
+    | 'projectId'
+    | 'projectCode'
+    | 'projectName'
+    | 'clientName'
+    | 'totalFees'
+    | 'advanceAmount'
+    | 'feesReceivedTillDate'
+    | 'balanceRemaining'
+    | 'tenureYears'
+    | 'workCompletionPercentage'
+    | 'manHoursConsumed'
   >('createdAt');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
 
@@ -119,7 +165,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   // -------------------------------------------------------------
-  // Automatic Summary Metrics Calculations
+  // Automatic Summary Metrics Calculations (Commercial + Operational)
   // -------------------------------------------------------------
   const summaryMetrics = useMemo(() => {
     const totalProjects = projects.length;
@@ -136,20 +182,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     let totalReceivedFees = 0;
     let totalBalancePending = 0;
     let totalAdvance = 0;
+    let totalBdAllocated = 0;
+    let totalSourceAllocated = 0;
+    let totalManHoursAllowed = 0;
+    let totalManHoursConsumed = 0;
+    let totalWorkCompletionSum = 0;
+    let behindScheduleCount = 0;
+    let totalExpenses = 0;
 
     projects.forEach((p) => {
-      const fin = calculateProjectFinancials(p);
-      if (fin.totalFees !== null) {
-        totalBookedFees += fin.totalFees;
+      const analysis = calculateProjectCommercialAndJourneyAnalysis(p);
+      if (analysis.totalFees !== null) {
+        totalBookedFees += analysis.totalFees;
       }
-      totalReceivedFees += fin.feesReceivedTillDate;
-      if (fin.balanceRemaining !== null && fin.balanceRemaining > 0) {
-        totalBalancePending += fin.balanceRemaining;
+      totalReceivedFees += analysis.feesReceivedTillDate;
+      if (analysis.balanceRemaining !== null && analysis.balanceRemaining > 0) {
+        totalBalancePending += analysis.balanceRemaining;
       }
       if (typeof p.advanceAmount === 'number') {
         totalAdvance += p.advanceAmount;
       }
+      if (analysis.bdAmount !== null) {
+        totalBdAllocated += analysis.bdAmount;
+      }
+      if (analysis.sourceAmount !== null) {
+        totalSourceAllocated += analysis.sourceAmount;
+      }
+      if (analysis.manHoursAllowed !== null) {
+        totalManHoursAllowed += analysis.manHoursAllowed;
+      }
+      totalManHoursConsumed += analysis.manHoursConsumed;
+      totalWorkCompletionSum += analysis.workCompletionPercentage;
+      if (analysis.scheduleStatus === 'Behind Schedule') {
+        behindScheduleCount++;
+      }
+      totalExpenses += analysis.totalExpensesIncurred;
     });
+
+    const avgWorkCompletion = totalProjects > 0 ? Math.round(totalWorkCompletionSum / totalProjects) : 0;
 
     return {
       totalProjects,
@@ -165,6 +235,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       totalReceivedFees,
       totalBalancePending,
       totalAdvance,
+      totalBdAllocated,
+      totalSourceAllocated,
+      totalManHoursAllowed,
+      totalManHoursConsumed,
+      avgWorkCompletion,
+      behindScheduleCount,
+      totalExpenses,
     };
   }, [projects]);
 
@@ -174,16 +251,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const filteredProjects = useMemo(() => {
     return projects
       .filter((p) => {
-        const fin = calculateProjectFinancials(p);
+        const analysis = calculateProjectCommercialAndJourneyAnalysis(p);
 
-        // 1. Search Query across Client Name, City, Location, Project ID
+        // 1. Search Query across Client Name, City, Location, Project ID, Project Code, Project Name
         if (filters.searchQuery.trim()) {
           const query = filters.searchQuery.toLowerCase().trim();
           const matchesClient = p.clientName?.toLowerCase().includes(query);
           const matchesCity = p.city?.toLowerCase().includes(query);
           const matchesLocation = p.location?.toLowerCase().includes(query);
           const matchesId = p.projectId?.toLowerCase().includes(query);
-          if (!matchesClient && !matchesCity && !matchesLocation && !matchesId) {
+          const matchesCode = p.projectCode?.toLowerCase().includes(query);
+          const matchesName = p.projectName?.toLowerCase().includes(query);
+          if (
+            !matchesClient &&
+            !matchesCity &&
+            !matchesLocation &&
+            !matchesId &&
+            !matchesCode &&
+            !matchesName
+          ) {
             return false;
           }
         }
@@ -239,7 +325,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         }
 
         // 12. Filter by Payment Status
-        if (filters.paymentStatus && fin.paymentStatus !== filters.paymentStatus) {
+        if (filters.paymentStatus && analysis.paymentStatus !== filters.paymentStatus) {
+          return false;
+        }
+
+        // 13. Filter by Journey Schedule Status
+        if (filters.journeyStatus && analysis.scheduleStatus !== filters.journeyStatus) {
           return false;
         }
 
@@ -247,20 +338,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       })
       .sort((a, b) => {
         let comparison = 0;
+        const analysisA = calculateProjectCommercialAndJourneyAnalysis(a);
+        const analysisB = calculateProjectCommercialAndJourneyAnalysis(b);
+
         if (sortField === 'createdAt') {
           const dateA = new Date(a.createdAt || 0).getTime();
           const dateB = new Date(b.createdAt || 0).getTime();
           comparison = dateA - dateB;
         } else if (sortField === 'projectId') {
           comparison = (a.projectId || '').localeCompare(b.projectId || '');
+        } else if (sortField === 'projectCode') {
+          comparison = (a.projectCode || '').localeCompare(b.projectCode || '');
+        } else if (sortField === 'projectName') {
+          comparison = (a.projectName || '').localeCompare(b.projectName || '');
         } else if (sortField === 'clientName') {
           comparison = (a.clientName || '').localeCompare(b.clientName || '');
         } else if (sortField === 'totalFees') {
-          const finA = calculateProjectFinancials(a);
-          const finB = calculateProjectFinancials(b);
-          const amtA = finA.totalFees || 0;
-          const amtB = finB.totalFees || 0;
+          const amtA = analysisA.totalFees || 0;
+          const amtB = analysisB.totalFees || 0;
           comparison = amtA - amtB;
+        } else if (sortField === 'feesReceivedTillDate') {
+          comparison = analysisA.feesReceivedTillDate - analysisB.feesReceivedTillDate;
+        } else if (sortField === 'balanceRemaining') {
+          const balA = analysisA.balanceRemaining || 0;
+          const balB = analysisB.balanceRemaining || 0;
+          comparison = balA - balB;
+        } else if (sortField === 'tenureYears') {
+          const tA = typeof a.tenureYears === 'number' ? a.tenureYears : 0;
+          const tB = typeof b.tenureYears === 'number' ? b.tenureYears : 0;
+          comparison = tA - tB;
+        } else if (sortField === 'workCompletionPercentage') {
+          comparison = analysisA.workCompletionPercentage - analysisB.workCompletionPercentage;
+        } else if (sortField === 'manHoursConsumed') {
+          comparison = analysisA.manHoursConsumed - analysisB.manHoursConsumed;
         } else if (sortField === 'advanceAmount') {
           const amtA = typeof a.advanceAmount === 'number' ? a.advanceAmount : 0;
           const amtB = typeof b.advanceAmount === 'number' ? b.advanceAmount : 0;
@@ -284,6 +394,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (filters.status) count++;
     if (filters.partnerInCharge) count++;
     if (filters.paymentStatus) count++;
+    if (filters.journeyStatus) count++;
     return count;
   }, [filters]);
 
@@ -301,11 +412,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       status: '',
       partnerInCharge: '',
       paymentStatus: '',
+      journeyStatus: '',
     });
   };
 
   const handleSort = (
-    field: 'createdAt' | 'projectId' | 'clientName' | 'totalFees' | 'advanceAmount'
+    field:
+      | 'createdAt'
+      | 'projectId'
+      | 'projectCode'
+      | 'projectName'
+      | 'clientName'
+      | 'totalFees'
+      | 'advanceAmount'
+      | 'feesReceivedTillDate'
+      | 'balanceRemaining'
+      | 'tenureYears'
+      | 'workCompletionPercentage'
+      | 'manHoursConsumed'
   ) => {
     if (sortField === field) {
       setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'));
@@ -350,6 +474,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         totalFees: trackingTotalFees === '' ? '' : Number(trackingTotalFees),
         feesReceivedTillDate: modalFeesReceivedNum,
         balanceRemaining: modalBalanceRemaining !== null ? modalBalanceRemaining : '',
+        paymentStatus: activePaymentTrackingProject.paymentStatus || 'Not Invoiced',
         updatedAt: new Date().toISOString(),
       };
       await onUpdateProject(updatedProject);
@@ -388,6 +513,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         payments: updatedPayments,
         feesReceivedTillDate: newTotalReceived,
         balanceRemaining: newBalance !== null ? newBalance : '',
+        paymentStatus: activePaymentTrackingProject.paymentStatus || 'Not Invoiced',
         updatedAt: new Date().toISOString(),
       };
 
@@ -419,6 +545,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       payments: updatedPayments,
       feesReceivedTillDate: newTotalReceived,
       balanceRemaining: newBalance !== null ? newBalance : '',
+      paymentStatus: activePaymentTrackingProject.paymentStatus || 'Not Invoiced',
       updatedAt: new Date().toISOString(),
     };
 
@@ -444,23 +571,60 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Project Registration & Fee Tracking Dashboard
                 </span>
               </h1>
-              <div className="text-[11px] text-gray-300">
-                Logged in as: <strong className="text-white">{adminEmail}</strong>
+              <div className="text-[11px] text-gray-300 flex items-center gap-2 flex-wrap">
+                <span>Logged in:</span>
+                <strong className="text-white flex items-center gap-1.5">
+                  <span>{currentUser?.fullName || 'Kiran Kale'}</span>
+                  <span className="text-gray-400">–</span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                      isAdmin
+                        ? 'bg-[#FF7900] text-white'
+                        : isDirector
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-emerald-600 text-white'
+                    }`}
+                  >
+                    {currentRole}
+                  </span>
+                </strong>
+                {isDirector && (
+                  <span className="text-[10px] bg-blue-500/20 text-blue-300 px-2 py-0.5 rounded border border-blue-400/30">
+                    Read-Only Mode
+                  </span>
+                )}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            <button
-              type="button"
-              onClick={onOpenNewRegistration}
-              className="px-3.5 py-1.5 rounded-lg bg-[#FF7900] hover:bg-[#E06A00] text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>New Registration</span>
-            </button>
+          <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+            {/* New Registration (Admin & Editor) */}
+            {canEdit && (
+              <button
+                type="button"
+                onClick={onOpenNewRegistration}
+                className="px-3.5 py-1.5 rounded-lg bg-[#FF7900] hover:bg-[#E06A00] text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>New Registration</span>
+              </button>
+            )}
 
-            {onOpenExcelImport && (
+            {/* Team Management (Admin Only) */}
+            {isAdmin && onOpenTeamManagement && (
+              <button
+                type="button"
+                onClick={onOpenTeamManagement}
+                className="px-3 py-1.5 rounded-lg bg-purple-700/80 hover:bg-purple-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+                title="Manage Team Members, Roles & Audit Logs"
+              >
+                <Users className="w-3.5 h-3.5 text-purple-200" />
+                <span>Team Management</span>
+              </button>
+            )}
+
+            {/* Import Excel (Admin Only) */}
+            {isAdmin && onOpenExcelImport && (
               <button
                 type="button"
                 onClick={onOpenExcelImport}
@@ -472,15 +636,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={onOpenSalesCategorySettings}
-              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="Configure Sales Categories"
-            >
-              <Settings className="w-3.5 h-3.5 text-[#FF7900]" />
-              <span className="hidden sm:inline">Sales Categories</span>
-            </button>
+            {/* Sales Categories (Admin Only) */}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={onOpenSalesCategorySettings}
+                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+                title="Configure Sales Categories"
+              >
+                <Settings className="w-3.5 h-3.5 text-[#FF7900]" />
+                <span className="hidden sm:inline">Sales Categories</span>
+              </button>
+            )}
+
+            {/* Contract Integration Settings */}
+            {onOpenIntegrationSettings && (
+              <button
+                type="button"
+                onClick={onOpenIntegrationSettings}
+                className="px-3 py-1.5 rounded-lg bg-indigo-700/80 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                title="Contract & Proposal Portal Integration Settings"
+              >
+                <FileCheck2 className="w-3.5 h-3.5 text-indigo-200" />
+                <span className="hidden sm:inline">Contract Portal</span>
+              </button>
+            )}
+
+            {/* Change Password (All logged-in roles) */}
+            {onOpenChangePassword && (
+              <button
+                type="button"
+                onClick={onOpenChangePassword}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs transition-colors cursor-pointer"
+                title="Change My Password"
+              >
+                <KeyRound className="w-4 h-4 text-amber-300" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -516,7 +708,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <span className="text-xs text-gray-500">Live synced from database</span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 mb-3">
+          {/* Row 1: Commercial & Fees Overview */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 mb-3.5">
             {/* Commercial Card A: Total Contracted / Booked Fees */}
             <div className="bg-white p-4 rounded-xl border-2 border-[#FF7900]/40 shadow-xs bg-gradient-to-br from-white to-orange-50/40">
               <span className="text-xs font-bold text-[#FF7900] block truncate uppercase tracking-wider">
@@ -550,18 +743,94 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <span className="text-[11px] text-gray-500 mt-0.5 block">Outstanding client dues</span>
             </div>
 
-            {/* Commercial Card D: Total Advance Approx */}
+            {/* Commercial Card D: Total BD & Source Allocations */}
             <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-2xs">
               <span className="text-xs font-semibold text-gray-600 block truncate uppercase tracking-wider">
-                Total Approx. Advance
+                Total BD & Source Commitments
               </span>
-              <span className="text-xl sm:text-2xl font-black text-[#34383B] mt-1 block truncate">
-                {formatINR(summaryMetrics.totalAdvance)}
+              <span className="text-xl sm:text-2xl font-black text-[#FF7900] mt-1 block truncate">
+                {formatINR(summaryMetrics.totalBdAllocated + summaryMetrics.totalSourceAllocated)}
               </span>
-              <span className="text-[11px] text-gray-400 mt-0.5 block">Advance commitment</span>
+              <span className="text-[11px] text-gray-400 mt-0.5 block">
+                BD: {formatINR(summaryMetrics.totalBdAllocated)} | Source: {formatINR(summaryMetrics.totalSourceAllocated)}
+              </span>
             </div>
           </div>
 
+          {/* Row 2: Operational Journey, Man-Hours & Expenses Overview */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5 mb-3.5">
+            {/* Man-Hours Card */}
+            <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-2xs">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-gray-500 block">Total Man-Hours</span>
+                <Hourglass className="w-3.5 h-3.5 text-[#FF7900]" />
+              </div>
+              <span className="text-lg sm:text-xl font-black text-[#34383B] mt-1 block">
+                {summaryMetrics.totalManHoursConsumed} / {summaryMetrics.totalManHoursAllowed > 0 ? summaryMetrics.totalManHoursAllowed : '—'} hrs
+              </span>
+              <span className="text-[11px] text-gray-400 mt-0.5 block">
+                Consumed vs Allocated
+              </span>
+            </div>
+
+            {/* Work Completion Card */}
+            <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-2xs">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-gray-500 block">Avg. Work Completion</span>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              </div>
+              <span className="text-lg sm:text-xl font-black text-emerald-700 mt-1 block">
+                {summaryMetrics.avgWorkCompletion}%
+              </span>
+              <span className="text-[11px] text-gray-400 mt-0.5 block">
+                Portfolio deliverable pace
+              </span>
+            </div>
+
+            {/* Behind Schedule Alert Card */}
+            <div
+              className={`p-3.5 rounded-xl border shadow-2xs transition-colors ${
+                summaryMetrics.behindScheduleCount > 0
+                  ? 'bg-red-50/70 border-red-200'
+                  : 'bg-white border-gray-200'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-gray-600 block">Behind Schedule</span>
+                <AlertTriangle
+                  className={`w-3.5 h-3.5 ${
+                    summaryMetrics.behindScheduleCount > 0 ? 'text-red-600' : 'text-gray-400'
+                  }`}
+                />
+              </div>
+              <span
+                className={`text-lg sm:text-xl font-black mt-1 block ${
+                  summaryMetrics.behindScheduleCount > 0 ? 'text-red-700' : 'text-gray-700'
+                }`}
+              >
+                {summaryMetrics.behindScheduleCount} Project{summaryMetrics.behindScheduleCount !== 1 ? 's' : ''}
+              </span>
+              <span className="text-[11px] text-gray-500 mt-0.5 block">
+                Tenure elapsed &gt; work completed
+              </span>
+            </div>
+
+            {/* Total Expenses Card */}
+            <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-2xs">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-gray-500 block">Direct Expenses Incurred</span>
+                <Receipt className="w-3.5 h-3.5 text-red-600" />
+              </div>
+              <span className="text-lg sm:text-xl font-black text-red-700 mt-1 block">
+                {formatINR(summaryMetrics.totalExpenses)}
+              </span>
+              <span className="text-[11px] text-gray-400 mt-0.5 block">
+                Logged direct costs & consultant fees
+              </span>
+            </div>
+          </div>
+
+          {/* Row 3: Standard Project & Team Distribution */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             {/* 1. Total Projects */}
             <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-2xs">
@@ -684,7 +953,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           {/* Expandable Advanced Filters Panel */}
           {showFiltersPanel && (
-            <div className="pt-3 border-t border-gray-100 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+            <div className="pt-3 border-t border-gray-100 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5 text-xs">
               {/* Payment Status Filter */}
               <div>
                 <label className="block text-gray-500 font-medium mb-1">Payment Status</label>
@@ -699,6 +968,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <option value="Unpaid">Unpaid</option>
                   <option value="Overpaid">Overpaid</option>
                   <option value="Not Invoiced">Not Invoiced</option>
+                </select>
+              </div>
+
+              {/* Journey Schedule Status Filter */}
+              <div>
+                <label className="block text-gray-500 font-medium mb-1">Journey Status</label>
+                <select
+                  value={filters.journeyStatus || ''}
+                  onChange={(e) => setFilters({ ...filters, journeyStatus: e.target.value })}
+                  className="w-full px-2 py-1.5 rounded border border-gray-300 bg-white"
+                >
+                  <option value="">All Schedules</option>
+                  <option value="Behind Schedule">Behind Schedule</option>
+                  <option value="On Track">On Track</option>
+                  <option value="Ahead of Schedule">Ahead of Schedule</option>
+                  <option value="Completed">Completed</option>
                 </select>
               </div>
 
@@ -824,6 +1109,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                   </th>
 
+                  {/* Project Code */}
+                  <th
+                    scope="col"
+                    onClick={() => handleSort('projectCode')}
+                    className="p-3 font-semibold cursor-pointer hover:bg-gray-700"
+                  >
+                    <div className="flex items-center gap-1">
+                      <span>Project Code</span>
+                      <ArrowUpDown className="w-3 h-3 text-gray-400" />
+                    </div>
+                  </th>
+
+                  {/* Project Name */}
+                  <th
+                    scope="col"
+                    onClick={() => handleSort('projectName')}
+                    className="p-3 font-semibold cursor-pointer hover:bg-gray-700"
+                  >
+                    <div className="flex items-center gap-1">
+                      <span>Project Name</span>
+                      <ArrowUpDown className="w-3 h-3 text-gray-400" />
+                    </div>
+                  </th>
+
+                  {/* Contract Status */}
+                  <th scope="col" className="p-3 font-semibold text-center bg-indigo-950/60">
+                    <div className="flex items-center justify-center gap-1 text-indigo-200">
+                      <FileCheck2 className="w-3.5 h-3.5" />
+                      <span>Contract Portal</span>
+                    </div>
+                  </th>
+
                   {/* Payment Quick Action */}
                   <th scope="col" className="p-3 font-semibold text-center bg-[#292D30]">
                     Fees & Payments
@@ -849,6 +1166,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                   {/* Payment Status */}
                   <th scope="col" className="p-3 font-semibold">Payment Status</th>
+
+                  {/* Work Completed (%) */}
+                  <th
+                    scope="col"
+                    onClick={() => handleSort('workCompletionPercentage')}
+                    className="p-3 font-semibold cursor-pointer hover:bg-gray-700"
+                  >
+                    <div className="flex items-center gap-1">
+                      <span>Work Done (%)</span>
+                      <ArrowUpDown className="w-3 h-3 text-gray-400" />
+                    </div>
+                  </th>
+
+                  {/* Journey Pace & Health */}
+                  <th scope="col" className="p-3 font-semibold">
+                    Journey Health
+                  </th>
+
+                  {/* Man-Hours */}
+                  <th
+                    scope="col"
+                    onClick={() => handleSort('manHoursConsumed')}
+                    className="p-3 font-semibold cursor-pointer hover:bg-gray-700"
+                  >
+                    <div className="flex items-center gap-1">
+                      <span>Man-Hours (Used/Allocated)</span>
+                      <ArrowUpDown className="w-3 h-3 text-gray-400" />
+                    </div>
+                  </th>
+
+                  {/* BD % & Amount */}
+                  <th scope="col" className="p-3 font-semibold">
+                    BD % & Amount
+                  </th>
+
+                  {/* Source % & Amount */}
+                  <th scope="col" className="p-3 font-semibold">
+                    Source % & Amount
+                  </th>
 
                   {/* 3. Client Representatives */}
                   <th scope="col" className="p-3 font-semibold">3. Client Representatives</th>
@@ -959,7 +1315,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </tr>
                 ) : (
                   filteredProjects.map((p, idx) => {
-                    const fin = calculateProjectFinancials(p);
+                    const analysis = calculateProjectCommercialAndJourneyAnalysis(p);
                     const rowBg = idx % 2 === 0 ? 'bg-white' : 'bg-[#F5F5F4]/40';
 
                     return (
@@ -972,6 +1328,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         {/* 2. Client Name */}
                         <td className="p-3 font-semibold text-[#34383B] max-w-[200px] truncate" title={p.clientName}>
                           {p.clientName}
+                        </td>
+
+                        {/* Project Code */}
+                        <td className="p-3 font-mono">
+                          {p.projectCode && p.projectCode.trim() ? (
+                            <span className="font-semibold text-[#34383B]">{p.projectCode}</span>
+                          ) : (
+                            <span className="text-gray-400 italic text-[11px]">Not Assigned</span>
+                          )}
+                        </td>
+
+                        {/* Project Name */}
+                        <td className="p-3 max-w-[200px] truncate" title={p.projectName}>
+                          {p.projectName && p.projectName.trim() ? (
+                            <span className="font-medium text-[#34383B]">{p.projectName}</span>
+                          ) : (
+                            <span className="text-gray-400 italic text-[11px]">Not Assigned</span>
+                          )}
+                        </td>
+
+                        {/* Contract Status */}
+                        <td className="p-3 text-center">
+                          <div className="flex flex-col items-center gap-1">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${getContractStatusBadge(
+                                p.contractStatus || 'Not Sent to Contract'
+                              )}`}
+                            >
+                              {p.contractStatus || 'Not Sent to Contract'}
+                            </span>
+                            {p.contractId && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenContract && onOpenContract(p.contractId!)}
+                                className="inline-flex items-center gap-1 font-mono text-[10px] text-indigo-700 hover:text-indigo-900 font-bold hover:underline cursor-pointer"
+                                title="Open Contract in Portal"
+                              >
+                                <span>{p.contractId}</span>
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                          </div>
                         </td>
 
                         {/* Payment Quick Tracking Action */}
@@ -989,19 +1387,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                         {/* Total Fees */}
                         <td className="p-3 font-mono font-bold text-[#34383B]">
-                          {fin.totalFees !== null ? formatINR(fin.totalFees) : '—'}
+                          {analysis.totalFees !== null ? formatINR(analysis.totalFees) : '—'}
                         </td>
 
                         {/* Fees Received */}
                         <td className="p-3 font-mono font-bold text-emerald-700">
-                          {formatINR(fin.feesReceivedTillDate)}
+                          {formatINR(analysis.feesReceivedTillDate)}
                         </td>
 
                         {/* Balance Remaining */}
                         <td className="p-3 font-mono font-bold">
-                          {fin.balanceRemaining !== null ? (
-                            <span className={fin.isOverpaid ? 'text-red-600' : fin.balanceRemaining === 0 ? 'text-emerald-700' : 'text-[#FF7900]'}>
-                              {formatINR(fin.balanceRemaining)}
+                          {analysis.balanceRemaining !== null ? (
+                            <span className={analysis.isOverpaid ? 'text-red-600' : analysis.balanceRemaining === 0 ? 'text-emerald-700' : 'text-[#FF7900]'}>
+                              {formatINR(analysis.balanceRemaining)}
                             </span>
                           ) : (
                             '—'
@@ -1012,17 +1410,87 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <td className="p-3">
                           <span
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              fin.paymentStatus === 'Fully Paid'
+                              analysis.paymentStatus === 'Fully Paid'
                                 ? 'bg-emerald-100 text-emerald-800'
-                                : fin.paymentStatus === 'Partially Paid'
+                                : analysis.paymentStatus === 'Partially Paid'
                                 ? 'bg-amber-100 text-amber-800'
-                                : fin.paymentStatus === 'Overpaid'
+                                : analysis.paymentStatus === 'Overpaid'
                                 ? 'bg-red-100 text-red-800'
                                 : 'bg-gray-100 text-gray-700'
                             }`}
                           >
-                            {fin.paymentStatus}
+                            {analysis.paymentStatus}
                           </span>
+                        </td>
+
+                        {/* Work Completed (%) */}
+                        <td className="p-3">
+                          <div className="flex items-center gap-2">
+                            <div className="w-16 h-2 rounded-full bg-gray-200 overflow-hidden">
+                              <div
+                                className="h-full bg-emerald-500 rounded-full"
+                                style={{ width: `${analysis.workCompletionPercentage}%` }}
+                              />
+                            </div>
+                            <span className="font-bold font-mono text-gray-800 text-[11px]">
+                              {analysis.workCompletionPercentage}%
+                            </span>
+                          </div>
+                        </td>
+
+                        {/* Journey Pace & Health */}
+                        <td className="p-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              analysis.scheduleStatus === 'Ahead of Schedule'
+                                ? 'bg-blue-100 text-blue-800'
+                                : analysis.scheduleStatus === 'On Track'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : analysis.scheduleStatus === 'Behind Schedule'
+                                ? 'bg-red-100 text-red-800'
+                                : 'bg-gray-100 text-gray-700'
+                            }`}
+                          >
+                            {analysis.scheduleStatus}
+                          </span>
+                        </td>
+
+                        {/* Man-Hours (Consumed / Allowed) */}
+                        <td className="p-3 font-mono">
+                          <span className={analysis.isManHoursExceeded ? 'text-red-600 font-bold' : 'text-gray-800'}>
+                            {analysis.manHoursConsumed}
+                          </span>
+                          <span className="text-gray-400 text-[11px]">
+                            {analysis.manHoursAllowed !== null ? ` / ${analysis.manHoursAllowed} hrs` : ' hrs'}
+                          </span>
+                        </td>
+
+                        {/* BD % & Amount */}
+                        <td className="p-3">
+                          {analysis.bdPercentage !== null ? (
+                            <div>
+                              <span className="font-semibold text-gray-800">{analysis.bdPercentage}%</span>
+                              <span className="text-gray-400 text-[10px] block">
+                                {analysis.bdAmount !== null ? formatINR(analysis.bdAmount) : '—'}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-gray-400">—</span>
+                          )}
+                        </td>
+
+                        {/* Source % & Amount */}
+                        <td className="p-3">
+                          {analysis.sourcePercentage !== null ? (
+                            <div>
+                              <span className="font-semibold text-gray-800">{analysis.sourcePercentage}%</span>
+                              <span className="text-gray-400 text-[10px] block">
+                                {analysis.sourceAmount !== null ? formatINR(analysis.sourceAmount) : '—'}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-gray-400 italic text-[11px]">Not Specified</span>
+                          )}
                         </td>
 
                         {/* 3. Client Representatives */}
@@ -1177,22 +1645,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             >
                               <Eye className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onEditProject(p)}
-                              className="p-1.5 rounded-md hover:bg-orange-100 text-[#FF7900] transition-colors cursor-pointer"
-                              title="Edit registration"
-                            >
-                              <Edit className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteProject(p)}
-                              className="p-1.5 rounded-md hover:bg-red-100 text-red-500 transition-colors cursor-pointer"
-                              title="Delete record"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {p.contractId && onOpenContract && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenContract(p.contractId!)}
+                                className="p-1.5 rounded-md hover:bg-indigo-100 text-indigo-700 transition-colors cursor-pointer"
+                                title="Open Contract in Portal"
+                              >
+                                <FileCheck2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {p.contractId && onSyncContract && canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => onSyncContract(p)}
+                                className="p-1.5 rounded-md hover:bg-orange-100 text-[#FF7900] transition-colors cursor-pointer"
+                                title="Sync Updated Details to Contract"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => onEditProject(p)}
+                                className="p-1.5 rounded-md hover:bg-orange-100 text-[#FF7900] transition-colors cursor-pointer"
+                                title="Edit registration"
+                              >
+                                <Edit className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteProject(p)}
+                                className="p-1.5 rounded-md hover:bg-red-100 text-red-500 transition-colors cursor-pointer"
+                                title="Delete record (Admin only)"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1344,35 +1836,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               {/* Save Summary Changes Button */}
-              <div className="flex justify-end pt-1">
-                <button
-                  type="button"
-                  onClick={handleSaveFeesSummary}
-                  disabled={isSavingFees || (isModalOverpaid && !overpaymentConfirmed)}
-                  className={`px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm ${
-                    isSavingFees || (isModalOverpaid && !overpaymentConfirmed)
-                      ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
-                      : 'bg-[#FF7900] hover:bg-[#E06A00] text-white'
-                  }`}
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{isSavingFees ? 'Saving Changes...' : 'Update Fee Totals'}</span>
-                </button>
-              </div>
+              {canEdit ? (
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={handleSaveFeesSummary}
+                    disabled={isSavingFees || (isModalOverpaid && !overpaymentConfirmed)}
+                    className={`px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm ${
+                      isSavingFees || (isModalOverpaid && !overpaymentConfirmed)
+                        ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
+                        : 'bg-[#FF7900] hover:bg-[#E06A00] text-white'
+                    }`}
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{isSavingFees ? 'Saving Changes...' : 'Update Fee Totals'}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-800 font-medium">
+                  <strong>Director Access:</strong> You are viewing commercial metrics in read-only mode. Fee updates are disabled.
+                </div>
+              )}
 
               {/* Individual Payment History & Entry Form */}
               <div className="pt-4 border-t border-gray-200 space-y-3">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-gray-700 flex items-center gap-1.5">
                     <Clock className="w-3.5 h-3.5 text-[#FF7900]" />
-                    <span>Record Payment Milestone / Transaction</span>
+                    <span>Payment Milestone History ({activePaymentTrackingProject.payments?.length || 0})</span>
                   </h4>
                   <span className="text-[11px] text-gray-400">
                     Auto-updates Fees Received & Balance
                   </span>
                 </div>
 
-                {/* Add Payment Form */}
+                {/* Add Payment Form (Admin & Editor only) */}
+                {canEdit && (
                 <form
                   onSubmit={handleAddIndividualPayment}
                   className="p-3.5 rounded-xl bg-orange-50/40 border border-orange-200 space-y-3"
@@ -1437,6 +1936,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </button>
                   </div>
                 </form>
+                )}
 
                 {/* Payment History List */}
                 <div className="space-y-2">
@@ -1453,7 +1953,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <th className="p-2.5 font-semibold">Amount (₹)</th>
                             <th className="p-2.5 font-semibold">Remarks</th>
                             <th className="p-2.5 font-semibold">Recorded By</th>
-                            <th className="p-2.5 font-semibold text-center">Action</th>
+                            {canEdit && <th className="p-2.5 font-semibold text-center">Action</th>}
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100">
@@ -1463,16 +1963,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <td className="p-2.5 font-bold text-emerald-700">{formatINR(pay.amount)}</td>
                               <td className="p-2.5 text-gray-600">{pay.remarks || '—'}</td>
                               <td className="p-2.5 text-gray-400">{pay.recordedBy || 'Admin'}</td>
-                              <td className="p-2.5 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeletePayment(pay.id)}
-                                  className="text-gray-400 hover:text-red-600 transition-colors cursor-pointer"
-                                  title="Delete payment entry"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </td>
+                              {canEdit && (
+                                <td className="p-2.5 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeletePayment(pay.id)}
+                                    className="text-gray-400 hover:text-red-600 transition-colors cursor-pointer"
+                                    title="Delete payment entry"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </td>
+                              )}
                             </tr>
                           ))}
                         </tbody>

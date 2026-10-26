@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ProjectRegistrationFormData,
+  ProjectRecord,
   ClientRepresentative,
   PlotAreaUnit,
   BdTeamOption,
@@ -38,19 +39,43 @@ import {
   Building2,
   AlertCircle,
   RotateCcw,
+  Save,
+  FileCheck2,
+  ExternalLink,
+  AlertTriangle,
+  RefreshCw,
+  Settings,
 } from 'lucide-react';
+import {
+  sendProjectToContractPortal,
+  getContractStatusBadge,
+} from '../services/contractIntegrationService.ts';
+import { ContractStatus } from '../types.ts';
 
 interface RegistrationFormProps {
   salesCategoryOptions: string[];
-  onSubmit: (formData: ProjectRegistrationFormData) => Promise<{ projectId: string }>;
+  existingProjects?: ProjectRecord[];
+  onSubmit: (
+    formData: ProjectRegistrationFormData,
+    actionType: 'save' | 'send_to_contract'
+  ) => Promise<{ projectId: string; id: string; projectRecord?: ProjectRecord }>;
+  onOpenContract?: (contractId: string) => void;
+  onOpenIntegrationSettings?: () => void;
+  onUpdateProject?: (project: ProjectRecord) => Promise<void>;
 }
 
 export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   salesCategoryOptions,
+  existingProjects = [],
   onSubmit,
+  onOpenContract,
+  onOpenIntegrationSettings,
+  onUpdateProject,
 }) => {
-  // Form State initialized strictly according to the 21 fields
+  // Form State
   const [clientName, setClientName] = useState('');
+  const [projectCode, setProjectCode] = useState('');
+  const [projectName, setProjectName] = useState('');
   const [clientRepresentatives, setClientRepresentatives] = useState<ClientRepresentative[]>([
     { id: 'rep-1', name: '', email: '' },
   ]);
@@ -67,9 +92,11 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   const [source, setSource] = useState('');
   const [sourcePercentage, setSourcePercentage] = useState<number | ''>('');
   const [bdTeam, setBdTeam] = useState<BdTeamOption | ''>('');
+  const [bdPercentage, setBdPercentage] = useState<number | ''>('');
   const [salesCategory, setSalesCategory] = useState('');
   const [feeType, setFeeType] = useState<FeeTypeOption | ''>('');
   const [tenureYears, setTenureYears] = useState<number | ''>('');
+  const [manHoursAllowed, setManHoursAllowed] = useState<number | ''>('');
   const [totalFees, setTotalFees] = useState<number | ''>('');
   const [team, setTeam] = useState('');
   const [fsiValue, setFsiValue] = useState<number | ''>('');
@@ -81,11 +108,27 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
 
   // UI / Status states
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSendingToContract, setIsSendingToContract] = useState(false);
+  const [activeAction, setActiveAction] = useState<'save' | 'send_to_contract' | null>(null);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
+  const [transferError, setTransferError] = useState<{
+    status?: string;
+    message: string;
+    requirements?: string[];
+  } | null>(null);
   const [submittedProject, setSubmittedProject] = useState<{
     id: string;
+    internalId?: string;
     clientName: string;
+    projectCode?: string;
+    projectName?: string;
     projectType: string;
+    actionType: 'save' | 'send_to_contract';
+    contractStatus?: ContractStatus;
+    contractId?: string;
+    contractUrl?: string;
+    isDuplicate?: boolean;
+    rawPayload?: ProjectRegistrationFormData;
   } | null>(null);
   const [copiedId, setCopiedId] = useState(false);
 
@@ -141,6 +184,8 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   // -------------------------------------------------------------
   const handleResetForm = () => {
     setClientName('');
+    setProjectCode('');
+    setProjectName('');
     setClientRepresentatives([{ id: 'rep-1', name: '', email: '' }]);
     setRepeatClient('');
     setLocation('');
@@ -155,9 +200,11 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     setSource('');
     setSourcePercentage('');
     setBdTeam('');
+    setBdPercentage('');
     setSalesCategory('');
     setFeeType('');
     setTenureYears('');
+    setManHoursAllowed('');
     setTotalFees('');
     setTeam('');
     setFsiValue('');
@@ -167,44 +214,73 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     setPartnerInCharge('');
     setAdvanceAmount('');
     setValidationErrors([]);
+    setTransferError(null);
     setSubmittedProject(null);
+    setActiveAction(null);
+    setIsSubmitting(false);
+    setIsSendingToContract(false);
   };
 
   // -------------------------------------------------------------
-  // Form Submission Validation & Execution
+  // Form Submission Validation & Execution (SAVE vs SEND TO CONTRACT)
   // -------------------------------------------------------------
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSubmitting) return;
+  const handleFormAction = async (action: 'save' | 'send_to_contract') => {
+    if (isSubmitting || isSendingToContract) return;
 
     const errors: string[] = [];
 
+    // Client Name is required
     if (!clientName.trim()) {
-      errors.push('FIELD 1: Client Name is required.');
+      errors.push('Client Name is required.');
     }
 
+    // Project Code is optional, but if entered it must be numeric and not duplicate
+    const trimmedCode = projectCode.trim();
+    if (trimmedCode) {
+      if (!/^\d+$/.test(trimmedCode)) {
+        errors.push('Project Code must be a numeric value.');
+      } else {
+        const isDuplicate = existingProjects.some(
+          (p) => p.projectCode && p.projectCode.trim() === trimmedCode
+        );
+        if (isDuplicate) {
+          errors.push(`Project Code "${trimmedCode}" is already in use by another project.`);
+        }
+      }
+    }
+
+    // Project Name is optional, allow blank
+
     if (!repeatClient) {
-      errors.push('FIELD 3: Repeat Client selection is required.');
+      errors.push('Repeat Client selection is required.');
     }
 
     if (!projectType) {
-      errors.push('FIELD 6: Project Type is required.');
+      errors.push('Project Type is required.');
     }
 
     if (!bdTeam) {
-      errors.push('FIELD 13: BD Team selection is required.');
+      errors.push('BD Team selection is required.');
     }
 
     if (!status) {
-      errors.push('FIELD 20: Status is required.');
+      errors.push('Status is required.');
+    }
+
+    if (bdPercentage !== '' && (Number(bdPercentage) < 0 || Number(bdPercentage) > 100)) {
+      errors.push('BD Percentage (%) must be between 0 and 100.');
     }
 
     if (tenureYears !== '' && Number(tenureYears) < 0) {
-      errors.push('FIELD 16: Tenure (Years) cannot be negative.');
+      errors.push('Tenure (Years) cannot be negative.');
+    }
+
+    if (manHoursAllowed !== '' && Number(manHoursAllowed) < 0) {
+      errors.push('Man-Hours Allowed cannot be negative.');
     }
 
     if (totalFees !== '' && Number(totalFees) < 0) {
-      errors.push('FIELD 17: Total Fees cannot be negative.');
+      errors.push('Total Fees cannot be negative.');
     }
 
     if (errors.length > 0) {
@@ -214,18 +290,22 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     }
 
     setValidationErrors([]);
+    setTransferError(null);
+    setActiveAction(action);
     setIsSubmitting(true);
 
     try {
       // Filter out blank services
       const cleanedServices = services.filter((s) => s.trim().length > 0);
-      // Filter out blank client reps (unless only 1 exists, keep cleaned)
+      // Filter out blank client reps
       const cleanedReps = clientRepresentatives.filter(
         (r) => r.name.trim().length > 0 || r.email.trim().length > 0
       );
 
       const payload: ProjectRegistrationFormData = {
         clientName: clientName.trim(),
+        projectCode: trimmedCode,
+        projectName: projectName.trim(),
         clientRepresentatives: cleanedReps,
         repeatClient,
         location: location.trim(),
@@ -240,9 +320,11 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
         source: source.trim(),
         sourcePercentage: source.trim() ? (sourcePercentage === '' ? '' : Number(sourcePercentage)) : '',
         bdTeam,
+        bdPercentage: bdPercentage === '' ? '' : Number(bdPercentage),
         salesCategory: salesCategory.trim(),
         feeType,
         tenureYears: tenureYears === '' ? '' : Number(tenureYears),
+        manHoursAllowed: manHoursAllowed === '' ? '' : Number(manHoursAllowed),
         totalFees: totalFees === '' ? '' : Number(totalFees),
         team,
         fsiValue: fsiValue === '' ? '' : Number(fsiValue),
@@ -253,19 +335,187 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
         advanceAmount: advanceAmount === '' ? '' : Number(advanceAmount),
       };
 
-      const result = await onSubmit(payload);
-      setSubmittedProject({
-        id: result.projectId,
-        clientName: payload.clientName,
-        projectType: payload.projectType,
+      // 1. Always save the latest project data first into the existing registration database
+      const result = await onSubmit(payload, action);
+      const registrationId = result.projectId;
+      const internalId = result.id;
+      const savedRecord = result.projectRecord;
+
+      // If action is SAVE: keep registration intact without creating a contract
+      if (action === 'save') {
+        setSubmittedProject({
+          id: registrationId,
+          internalId,
+          clientName: payload.clientName,
+          projectCode: payload.projectCode,
+          projectName: payload.projectName,
+          projectType: payload.projectType,
+          actionType: 'save',
+          contractStatus: 'Not Sent to Contract',
+          rawPayload: payload,
+        });
+        setIsSubmitting(false);
+        setActiveAction(null);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      // If action is SEND TO CONTRACT:
+      setIsSubmitting(false);
+      setIsSendingToContract(true);
+
+      const transferResult = await sendProjectToContractPortal({
+        ...payload,
+        projectId: registrationId,
+        id: internalId,
       });
+
+      if (transferResult.success) {
+        if (onUpdateProject && savedRecord) {
+          await onUpdateProject({
+            ...savedRecord,
+            contractId: transferResult.contract_id,
+            contractUrl: transferResult.contract_url,
+            contractStatus: transferResult.status || 'Contract Draft Created',
+            contractSentAt: new Date().toISOString(),
+            contractSnapshot: transferResult.transfer_snapshot || (payload as any),
+          });
+        }
+
+        setSubmittedProject({
+          id: registrationId,
+          internalId,
+          clientName: payload.clientName,
+          projectCode: payload.projectCode,
+          projectName: payload.projectName,
+          projectType: payload.projectType,
+          actionType: 'send_to_contract',
+          contractId: transferResult.contract_id,
+          contractUrl: transferResult.contract_url,
+          contractStatus: transferResult.status || 'Contract Draft Created',
+          isDuplicate: transferResult.isDuplicate,
+          rawPayload: payload,
+        });
+      } else {
+        // If Contract Portal is unavailable, show error and allow retry without losing registration
+        setSubmittedProject({
+          id: registrationId,
+          internalId,
+          clientName: payload.clientName,
+          projectCode: payload.projectCode,
+          projectName: payload.projectName,
+          projectType: payload.projectType,
+          actionType: 'send_to_contract',
+          contractStatus: 'Not Sent to Contract',
+          rawPayload: payload,
+        });
+
+        setTransferError({
+          status: transferResult.status || 'Contract Integration Not Connected',
+          message: transferResult.message || 'Could not transfer project to Contract Management Portal.',
+          requirements: transferResult.requirements,
+        });
+      }
+
+      setIsSendingToContract(false);
+      setActiveAction(null);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err: unknown) {
       console.error('Submission failed:', err);
-      const errorMessage = err instanceof Error ? err.message : 'Failed to register project. Please try again.';
+      const errorMessage =
+        err instanceof Error ? err.message : 'Failed to register project. Please try again.';
       setValidationErrors([errorMessage]);
-    } finally {
       setIsSubmitting(false);
+      setIsSendingToContract(false);
+      setActiveAction(null);
+    }
+  };
+
+  // Retry sending an already-saved registration to Contract Portal
+  const handleRetryTransfer = async () => {
+    if (!submittedProject || isSendingToContract) return;
+
+    setIsSendingToContract(true);
+    setTransferError(null);
+
+    try {
+      const transferResult = await sendProjectToContractPortal({
+        ...(submittedProject.rawPayload || {
+          clientName: submittedProject.clientName,
+          projectCode: submittedProject.projectCode,
+          projectName: submittedProject.projectName,
+          projectType: submittedProject.projectType,
+          clientRepresentatives: [],
+          repeatClient: 'No',
+          location: '',
+          city: '',
+          subType: '',
+          sector: '',
+          services: [],
+          scale: 'Large',
+          plotAreaValue: '',
+          plotAreaUnit: 'Sq. Ft.',
+          source: '',
+          sourcePercentage: '',
+          bdTeam: 'A',
+          bdPercentage: '',
+          salesCategory: '',
+          feeType: '',
+          tenureYears: '',
+          manHoursAllowed: '',
+          totalFees: '',
+          team: '',
+          fsiValue: '',
+          fsiUnit: 'Sq. Ft.',
+          status: 'Confirmed Appointment (CA)',
+          freePitching: 'No',
+          partnerInCharge: 'Kiran Kale',
+          advanceAmount: '',
+        }),
+        projectId: submittedProject.id,
+        id: submittedProject.internalId,
+      });
+
+      if (transferResult.success) {
+        if (onUpdateProject && submittedProject.internalId) {
+          const match = existingProjects.find((p) => p.projectId === submittedProject.id);
+          if (match) {
+            await onUpdateProject({
+              ...match,
+              contractId: transferResult.contract_id,
+              contractUrl: transferResult.contract_url,
+              contractStatus: transferResult.status || 'Contract Draft Created',
+              contractSentAt: new Date().toISOString(),
+              contractSnapshot: transferResult.transfer_snapshot || (submittedProject.rawPayload as any),
+            });
+          }
+        }
+
+        setSubmittedProject((prev) =>
+          prev
+            ? {
+                ...prev,
+                contractId: transferResult.contract_id,
+                contractUrl: transferResult.contract_url,
+                contractStatus: transferResult.status || 'Contract Draft Created',
+                isDuplicate: transferResult.isDuplicate,
+              }
+            : null
+        );
+      } else {
+        setTransferError({
+          status: transferResult.status || 'Contract Integration Not Connected',
+          message: transferResult.message,
+          requirements: transferResult.requirements,
+        });
+      }
+    } catch (err: any) {
+      setTransferError({
+        status: 'Transfer Error',
+        message: err.message || 'Retry transfer failed.',
+      });
+    } finally {
+      setIsSendingToContract(false);
     }
   };
 
@@ -285,20 +535,42 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       <div className="max-w-3xl mx-auto py-12 px-4 sm:px-6">
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden text-center p-8 sm:p-12">
           {/* Success Icon */}
-          <div className="w-16 h-16 sm:w-20 sm:h-20 bg-green-50 text-green-600 rounded-full flex items-center justify-center mx-auto mb-6 shadow-inner">
-            <CheckCircle2 className="w-10 h-10 sm:w-12 sm:h-12" />
+          <div
+            className={`w-16 h-16 sm:w-20 sm:h-20 rounded-full flex items-center justify-center mx-auto mb-6 shadow-inner ${
+              transferError
+                ? 'bg-amber-50 text-amber-600'
+                : submittedProject.contractId
+                ? 'bg-emerald-50 text-emerald-600'
+                : 'bg-green-50 text-green-600'
+            }`}
+          >
+            {submittedProject.contractId ? (
+              <FileCheck2 className="w-10 h-10 sm:w-12 sm:h-12" />
+            ) : transferError ? (
+              <AlertTriangle className="w-10 h-10 sm:w-12 sm:h-12" />
+            ) : (
+              <CheckCircle2 className="w-10 h-10 sm:w-12 sm:h-12" />
+            )}
           </div>
 
           {/* Heading */}
           <h2 className="text-2xl sm:text-3xl font-bold text-[#34383B] mb-2">
-            Project Registered Successfully
+            {submittedProject.contractId
+              ? 'Project Registered & Transferred to Contract Portal'
+              : transferError
+              ? 'Project Registered (Contract Handoff Incomplete)'
+              : 'Project Registered Successfully'}
           </h2>
-          <p className="text-gray-600 text-sm sm:text-base max-w-xl mx-auto mb-8">
-            Your project has been successfully registered with INGRAIN.
+          <p className="text-gray-600 text-sm sm:text-base max-w-xl mx-auto mb-6">
+            {submittedProject.contractId
+              ? 'Your project details have been registered in INGRAIN and a linked contract entry has been created.'
+              : transferError
+              ? 'Your project details are safely saved in the registration database. Review the contract connection status below.'
+              : 'Your project details have been saved in the registration database without creating a contract.'}
           </p>
 
           {/* Registration ID Banner */}
-          <div className="bg-[#F5F5F4] border border-gray-300 rounded-xl p-6 max-w-md mx-auto mb-8 text-left">
+          <div className="bg-[#F5F5F4] border border-gray-300 rounded-xl p-5 max-w-md mx-auto mb-5 text-left">
             <span className="text-xs font-semibold uppercase tracking-wider text-gray-500 block mb-1">
               Project Registration ID
             </span>
@@ -309,7 +581,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
               <button
                 type="button"
                 onClick={handleCopyId}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white hover:bg-gray-100 border border-gray-200 text-xs font-medium text-[#34383B] transition-colors shadow-2xs"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white hover:bg-gray-100 border border-gray-200 text-xs font-medium text-[#34383B] transition-colors shadow-2xs cursor-pointer"
               >
                 {copiedId ? (
                   <>
@@ -330,17 +602,146 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                 {submittedProject.clientName}
               </div>
               <div>
+                <span className="font-semibold text-[#34383B]">Project Code:</span>{' '}
+                <span className="font-mono font-semibold text-gray-800">
+                  {submittedProject.projectCode || 'Not Assigned'}
+                </span>
+              </div>
+              <div>
+                <span className="font-semibold text-[#34383B]">Project Name:</span>{' '}
+                <span className="font-semibold text-gray-800">
+                  {submittedProject.projectName || 'Not Assigned'}
+                </span>
+              </div>
+              <div>
                 <span className="font-semibold text-[#34383B]">Project Type:</span>{' '}
                 {submittedProject.projectType}
               </div>
             </div>
           </div>
 
+          {/* Linked Contract Card (If Transferred) */}
+          {submittedProject.contractId && (
+            <div className="bg-emerald-50/80 border border-emerald-300 rounded-xl p-5 max-w-md mx-auto mb-6 text-left shadow-2xs">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-emerald-900 flex items-center gap-1.5">
+                  <FileCheck2 className="w-4 h-4 text-emerald-700" />
+                  <span>Linked Contract Entry Created</span>
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                  {submittedProject.contractStatus || 'Contract Draft Created'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-lg font-mono font-bold text-emerald-950">
+                  {submittedProject.contractId}
+                </span>
+                {onOpenContract && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenContract(submittedProject.contractId!)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm cursor-pointer transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Open Contract</span>
+                  </button>
+                )}
+              </div>
+              {submittedProject.isDuplicate && (
+                <p className="text-[11px] text-amber-800 mt-2 font-medium bg-amber-50 p-2 rounded border border-amber-200">
+                  Notice: An existing contract entry was already linked to this project registration. Duplicate creation prevented.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Transfer Error / Not Connected Banner */}
+          {transferError && (
+            <div className="bg-amber-50 border border-amber-300 rounded-xl p-5 max-w-md mx-auto mb-6 text-left shadow-2xs">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-2 flex-1">
+                  <h4 className="font-bold text-xs text-amber-950 uppercase tracking-wide">
+                    {transferError.status || 'Contract Integration Not Connected'}
+                  </h4>
+                  <p className="text-xs text-amber-900 leading-relaxed">
+                    {transferError.message}
+                  </p>
+                  {transferError.requirements && transferError.requirements.length > 0 && (
+                    <div className="pt-2 border-t border-amber-200 text-[11px] text-amber-900 space-y-1">
+                      <span className="font-bold block">Integration Requirements:</span>
+                      <ul className="list-disc list-inside space-y-0.5">
+                        {transferError.requirements.map((req, i) => (
+                          <li key={i}>{req}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  <div className="pt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={isSendingToContract}
+                      onClick={handleRetryTransfer}
+                      className="px-3.5 py-2 rounded-lg bg-[#FF7900] hover:bg-[#E06A00] text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
+                    >
+                      {isSendingToContract ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Retry Send to Contract</span>
+                    </button>
+                    {onOpenIntegrationSettings && (
+                      <button
+                        type="button"
+                        onClick={onOpenIntegrationSettings}
+                        className="px-3 py-2 rounded-lg border border-gray-300 bg-white text-gray-700 font-semibold text-xs hover:bg-gray-50 flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                      >
+                        <Settings className="w-3.5 h-3.5 text-gray-500" />
+                        <span>Configure Integration</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Saved Project (Not Sent to Contract) Notice */}
+          {submittedProject.actionType === 'save' && !submittedProject.contractId && (
+            <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 max-w-md mx-auto mb-6 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500 block">
+                  Contract Status
+                </span>
+                <span className="text-xs font-bold text-gray-700">
+                  Not Sent to Contract
+                </span>
+                <p className="text-[11px] text-gray-500 mt-0.5">
+                  Saved in Registration Database. You can edit or transfer it to Contract Management later.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSendingToContract}
+                onClick={handleRetryTransfer}
+                className="px-3.5 py-2 rounded-lg bg-[#FF7900] hover:bg-[#E06A00] text-white font-bold text-xs shrink-0 flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
+              >
+                {isSendingToContract ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileCheck2 className="w-3.5 h-3.5" />
+                )}
+                <span>Send to Contract</span>
+              </button>
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
             <button
               type="button"
               onClick={handleResetForm}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-lg bg-[#FF7900] hover:bg-[#E06A00] text-white font-semibold text-sm shadow-sm transition-all"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-lg bg-[#34383B] hover:bg-black text-white font-semibold text-sm shadow-sm transition-all cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               Register Another Project
@@ -395,8 +796,14 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
         )}
 
         {/* The Scrollable Single-Page Form with all 21 fields in exact order */}
-        <form onSubmit={handleSubmit} className="p-6 sm:p-8 space-y-7">
-          {/* FIELD 1 – Client Name */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleFormAction('save');
+          }}
+          className="p-6 sm:p-8 space-y-7"
+        >
+          {/* 1. Client Name */}
           <div className="space-y-1.5">
             <label
               htmlFor="field-client-name"
@@ -418,11 +825,63 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
             />
           </div>
 
-          {/* FIELD 2 – Client Representative (Repeatable) */}
+          {/* Project Code (Optional) */}
+          <div className="space-y-1.5 pt-2 border-t border-gray-100">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="field-project-code"
+                className="block text-sm font-semibold text-[#34383B]"
+              >
+                Project Code <span className="text-xs font-normal text-gray-500">(Optional)</span>
+              </label>
+              <span className="text-[11px] text-gray-400">Numeric only</span>
+            </div>
+            <p className="text-xs text-gray-500">
+              Enter numeric project code manually, or leave blank to assign later.
+            </p>
+            <input
+              id="field-project-code"
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              value={projectCode}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (/^\d*$/.test(val)) {
+                  setProjectCode(val);
+                }
+              }}
+              placeholder="e.g. 1042 (leave blank if not yet assigned)"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-gray-300 text-sm text-[#34383B] focus:border-[#FF7900] focus:ring-2 focus:ring-[#FF7900]/20 focus:outline-none transition-all placeholder:text-gray-400 font-mono"
+            />
+          </div>
+
+          {/* Project Name (Optional) */}
+          <div className="space-y-1.5 pt-2 border-t border-gray-100">
+            <label
+              htmlFor="field-project-name"
+              className="block text-sm font-semibold text-[#34383B]"
+            >
+              Project Name <span className="text-xs font-normal text-gray-500">(Optional)</span>
+            </label>
+            <p className="text-xs text-gray-500">
+              Enter project title/name manually, or leave blank to assign later.
+            </p>
+            <input
+              id="field-project-name"
+              type="text"
+              value={projectName}
+              onChange={(e) => setProjectName(e.target.value)}
+              placeholder="e.g. Prestige Tech Cloud / Godrej Origins"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-gray-300 text-sm text-[#34383B] focus:border-[#FF7900] focus:ring-2 focus:ring-[#FF7900]/20 focus:outline-none transition-all placeholder:text-gray-400"
+            />
+          </div>
+
+          {/* Client Representative(s) */}
           <div className="space-y-3 pt-2 border-t border-gray-100">
             <div>
               <label className="block text-sm font-semibold text-[#34383B]">
-                2. Client Representative
+                Client Representative(s)
               </label>
               <p className="text-xs text-gray-500">
                 Enter contact person(s) and their email address.
@@ -757,6 +1216,19 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                 <p className="text-[11px] text-gray-500">
                   Select the commission or referral percentage (0% to 100%).
                 </p>
+                {sourcePercentage !== '' && totalFees !== '' && !isNaN(Number(totalFees)) && (
+                  <div className="mt-2 p-2.5 rounded-lg bg-orange-50/70 border border-orange-200 text-xs text-[#34383B] flex items-center justify-between">
+                    <span className="font-medium text-gray-600">Calculated Source Amount:</span>
+                    <span className="font-bold text-[#FF7900] text-sm">
+                      {formatINR((Number(totalFees) * Number(sourcePercentage)) / 100)}
+                    </span>
+                  </div>
+                )}
+                {sourcePercentage === '' && (
+                  <div className="mt-1 text-[11px] text-gray-400 italic">
+                    Source commission: Not Specified
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -783,6 +1255,51 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                 </option>
               ))}
             </select>
+          </div>
+
+          {/* BD Percentage (%) – Placed immediately below BD Team */}
+          <div className="space-y-1.5 pt-2 border-t border-gray-100">
+            <label
+              htmlFor="field-bd-percentage"
+              className="block text-sm font-semibold text-[#34383B]"
+            >
+              BD Percentage (%)
+            </label>
+            <p className="text-xs text-gray-500">
+              Contracted business development percentage (e.g., 5%, 7.5%, 10%). Can remain blank if not finalized.
+            </p>
+            <div className="relative">
+              <input
+                id="field-bd-percentage"
+                type="number"
+                step="any"
+                min="0"
+                max="100"
+                value={bdPercentage}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '') {
+                    setBdPercentage('');
+                  } else {
+                    const num = parseFloat(val);
+                    setBdPercentage(num >= 0 && num <= 100 ? num : '');
+                  }
+                }}
+                placeholder="e.g. 5"
+                className="w-full pl-3.5 pr-8 py-2.5 rounded-lg border border-gray-300 text-sm text-[#34383B] focus:border-[#FF7900] focus:ring-2 focus:ring-[#FF7900]/20 focus:outline-none transition-all placeholder:text-gray-400"
+              />
+              <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-500 font-bold text-sm">
+                %
+              </span>
+            </div>
+            {bdPercentage !== '' && totalFees !== '' && !isNaN(Number(totalFees)) && (
+              <div className="p-2.5 rounded-lg bg-orange-50/70 border border-orange-200 text-xs text-[#34383B] flex items-center justify-between">
+                <span className="font-medium text-gray-600">Calculated BD Amount:</span>
+                <span className="font-bold text-[#FF7900] text-sm">
+                  {formatINR((Number(totalFees) * Number(bdPercentage)) / 100)}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* FIELD 14 – Sales Category */}
@@ -855,6 +1372,42 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
               placeholder="e.g. 2.5"
               className="w-full px-3.5 py-2.5 rounded-lg border border-gray-300 text-sm text-[#34383B] focus:border-[#FF7900] focus:ring-2 focus:ring-[#FF7900]/20 focus:outline-none transition-all placeholder:text-gray-400"
             />
+          </div>
+
+          {/* Man-Hours Allowed – Placed immediately after Tenure (Years) */}
+          <div className="space-y-1.5 pt-2 border-t border-gray-100">
+            <label
+              htmlFor="field-man-hours-allowed"
+              className="block text-sm font-semibold text-[#34383B]"
+            >
+              Man-Hours Allowed
+            </label>
+            <p className="text-xs text-gray-500">
+              Total number of working hours allocated to complete the project (e.g. 500, 1,000, 2,500, 5,000 Hours).
+            </p>
+            <div className="relative">
+              <input
+                id="field-man-hours-allowed"
+                type="number"
+                step="any"
+                min="0"
+                value={manHoursAllowed}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === '') {
+                    setManHoursAllowed('');
+                  } else {
+                    const num = parseFloat(val);
+                    setManHoursAllowed(num >= 0 ? num : '');
+                  }
+                }}
+                placeholder="e.g. 1500"
+                className="w-full pl-3.5 pr-14 py-2.5 rounded-lg border border-gray-300 text-sm text-[#34383B] focus:border-[#FF7900] focus:ring-2 focus:ring-[#FF7900]/20 focus:outline-none transition-all placeholder:text-gray-400"
+              />
+              <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-medium">
+                Hours
+              </span>
+            </div>
           </div>
 
           {/* FIELD 17 – Total Fees */}
@@ -1054,32 +1607,70 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
             )}
           </div>
 
-          {/* SUBMIT BUTTON SECTION */}
-          <div className="pt-6 border-t border-gray-200 flex flex-col sm:flex-row items-center justify-between gap-4">
-            <div className="text-xs text-gray-500 order-2 sm:order-1">
-              By submitting, this project will be recorded with timestamp and assigned an official Project Registration ID.
+          {/* ACTION BUTTONS: SAVE vs SEND TO CONTRACT */}
+          <div className="pt-6 border-t border-gray-200 space-y-4">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-gray-500">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-[#34383B]" />
+                <span><strong>SAVE</strong> stores project in database without creating a contract.</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-[#FF7900]" />
+                <span><strong>SEND TO CONTRACT</strong> registers project and transfers to Contract Portal.</span>
+              </span>
             </div>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className={`order-1 sm:order-2 w-full sm:w-auto min-w-[200px] flex items-center justify-center gap-2 px-8 py-3.5 rounded-xl font-bold text-sm tracking-wide text-white uppercase shadow-md transition-all ${
-                isSubmitting
-                  ? 'bg-gray-400 cursor-not-allowed'
-                  : 'bg-[#FF7900] hover:bg-[#E06A00] active:scale-[0.99] cursor-pointer'
-              }`}
-            >
-              {isSubmitting ? (
-                <>
-                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  <span>Registering...</span>
-                </>
-              ) : (
-                <>
-                  <Send className="w-4 h-4" />
-                  <span>SUBMIT PROJECT</span>
-                </>
-              )}
-            </button>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-3 pt-1">
+              {/* BUTTON 1: SAVE */}
+              <button
+                type="button"
+                disabled={isSubmitting || isSendingToContract}
+                onClick={() => handleFormAction('save')}
+                className={`flex-1 sm:flex-initial min-w-[170px] flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl font-bold text-sm tracking-wide border-2 border-[#34383B] text-[#34383B] hover:bg-[#34383B] hover:text-white uppercase transition-all shadow-sm ${
+                  isSubmitting && activeAction === 'save'
+                    ? 'bg-gray-200 border-gray-300 text-gray-500 cursor-not-allowed'
+                    : 'cursor-pointer active:scale-[0.99] bg-white'
+                }`}
+              >
+                {isSubmitting && activeAction === 'save' ? (
+                  <>
+                    <div className="w-4 h-4 border-2 border-[#34383B] border-t-transparent rounded-full animate-spin" />
+                    <span>Saving Project...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-4 h-4" />
+                    <span>SAVE</span>
+                  </>
+                )}
+              </button>
+
+              {/* BUTTON 2: SEND TO CONTRACT */}
+              <button
+                type="button"
+                disabled={isSubmitting || isSendingToContract}
+                onClick={() => handleFormAction('send_to_contract')}
+                className={`flex-1 sm:flex-initial min-w-[220px] flex items-center justify-center gap-2 px-7 py-3.5 rounded-xl font-bold text-sm tracking-wide text-white uppercase shadow-md transition-all ${
+                  (isSubmitting || isSendingToContract) && activeAction === 'send_to_contract'
+                    ? 'bg-gray-400 cursor-not-allowed'
+                    : 'bg-[#FF7900] hover:bg-[#E06A00] active:scale-[0.99] cursor-pointer'
+                }`}
+              >
+                {activeAction === 'send_to_contract' && (isSubmitting || isSendingToContract) ? (
+                  <>
+                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>
+                      {isSubmitting ? 'Saving Project...' : 'Sending to Contract...'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <FileCheck2 className="w-4 h-4" />
+                    <span>SEND TO CONTRACT</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </form>
       </div>

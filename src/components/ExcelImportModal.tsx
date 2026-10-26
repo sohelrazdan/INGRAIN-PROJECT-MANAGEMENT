@@ -53,6 +53,8 @@ interface ExcelImportModalProps {
 const AVAILABLE_TARGET_FIELDS: { key: AppFieldKey; label: string }[] = [
   { key: '__ignore__', label: '-- Ignore this column --' },
   { key: 'projectId', label: 'Project Number / ID' },
+  { key: 'projectCode', label: 'Project Code (Optional - Numeric)' },
+  { key: 'projectName', label: 'Project Name (Optional)' },
   { key: 'clientName', label: '1. Client Name' },
   { key: 'clientRepresentatives', label: '2. Client Representative(s) / Email' },
   { key: 'repeatClient', label: '3. Repeat Client (Yes/No)' },
@@ -68,9 +70,11 @@ const AVAILABLE_TARGET_FIELDS: { key: AppFieldKey; label: string }[] = [
   { key: 'source', label: '12. Source / Referral' },
   { key: 'sourcePercentage', label: 'Source Percentage (%)' },
   { key: 'bdTeam', label: '13. BD Team (A/B/C)' },
+  { key: 'bdPercentage', label: 'BD Percentage (%)' },
   { key: 'salesCategory', label: '14. Sales Category' },
   { key: 'feeType', label: '15. Fee Type' },
   { key: 'tenureYears', label: '16. Tenure (Years)' },
+  { key: 'manHoursAllowed', label: 'Man-Hours Allowed' },
   { key: 'totalFees', label: '17. Total Fees / Contract Value (₹)' },
   { key: 'team', label: '18. Assigned Team' },
   { key: 'fsiValue', label: '19. FSI Value' },
@@ -85,6 +89,8 @@ const AVAILABLE_TARGET_FIELDS: { key: AppFieldKey; label: string }[] = [
 
 const FIELD_MATCHING_RULES: Record<AppFieldKey, string[]> = {
   projectId: ['project id', 'project number', 'project no', 'prj id', 'proj id', 'prj no', 'ing no', 'id'],
+  projectCode: ['project code', 'prj code', 'proj code', 'code', 'numeric code'],
+  projectName: ['project name', 'project title', 'prj name', 'proj name', 'title'],
   clientName: ['client', 'client name', 'developer', 'company', 'organization'],
   clientRepresentatives: ['representative', 'contact person', 'contact', 'client rep', 'email', 'email id', 'contact email', 'spoc'],
   repeatClient: ['repeat', 'repeat client', 'is repeat'],
@@ -100,9 +106,11 @@ const FIELD_MATCHING_RULES: Record<AppFieldKey, string[]> = {
   source: ['source', 'referral', 'lead source'],
   sourcePercentage: ['source %', 'source percentage', 'commission'],
   bdTeam: ['bd team', 'bd'],
+  bdPercentage: ['bd %', 'bd percentage', 'bd commission'],
   salesCategory: ['sales category', 'deal category'],
   feeType: ['fee type', 'billing type'],
   tenureYears: ['tenure', 'tenure (years)', 'duration', 'tenure years', 'period'],
+  manHoursAllowed: ['man hours', 'man hours allowed', 'hours allowed', 'allocated hours', 'manhours'],
   totalFees: ['total fees', 'fees', 'contract fees', 'contract value', 'total fee', 'contract amount', 'proposal value'],
   team: ['team', 'assigned team'],
   fsiValue: ['fsi', 'fsi value', 'far'],
@@ -315,6 +323,12 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
         switch (targetField) {
           case 'projectId':
             mappedRecord.projectId = valStr;
+            break;
+          case 'projectCode':
+            mappedRecord.projectCode = valStr;
+            break;
+          case 'projectName':
+            mappedRecord.projectName = valStr;
             break;
           case 'clientName':
             mappedRecord.clientName = valStr;
@@ -556,6 +570,8 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
       const record: ProjectRecord = {
         id: `imported-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
         projectId: finalProjectId,
+        projectCode: item.mapped.projectCode || '',
+        projectName: item.mapped.projectName || '',
         clientName: item.mapped.clientName || 'Unnamed Client',
         clientRepresentatives: item.mapped.clientRepresentatives || [],
         repeatClient: item.mapped.repeatClient || 'No',

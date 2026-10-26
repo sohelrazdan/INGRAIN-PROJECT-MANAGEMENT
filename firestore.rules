@@ -24,6 +24,18 @@ service cloud.firestore {
       allow read, write: if true;
     }
 
+    match /users/{userId} {
+      allow read, write: if true;
+    }
+
+    match /audit_logs/{logId} {
+      allow read, write: if true;
+    }
+
+    match /system_settings/{settingId} {
+      allow read, write: if true;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

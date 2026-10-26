@@ -27,73 +27,90 @@ import {
   PARTNER_IN_CHARGE_OPTIONS,
 } from '../constants.ts';
 import { SearchableSelect } from './SearchableSelect.tsx';
-import { X, Plus, Trash2, Save } from 'lucide-react';
+import { X, Plus, Trash2, Save, FileCheck2, RefreshCw } from 'lucide-react';
 import { formatINR } from '../utils/formatters.ts';
+import { getContractStatusBadge } from '../services/contractIntegrationService.ts';
 
 interface EditProjectModalProps {
   project: ProjectRecord | null;
   salesCategoryOptions: string[];
+  existingProjects?: ProjectRecord[];
   onClose: () => void;
   onSave: (updatedProject: ProjectRecord) => Promise<void>;
+  onSyncContract?: (project: ProjectRecord) => void;
 }
 
 export const EditProjectModal: React.FC<EditProjectModalProps> = ({
   project,
   salesCategoryOptions,
+  existingProjects = [],
   onClose,
   onSave,
+  onSyncContract,
 }) => {
-  if (!project) return null;
-
-  const [clientName, setClientName] = useState(project.clientName || '');
+  const [clientName, setClientName] = useState(project?.clientName || '');
+  const [projectCode, setProjectCode] = useState(project?.projectCode || '');
+  const [projectName, setProjectName] = useState(project?.projectName || '');
   const [clientRepresentatives, setClientRepresentatives] = useState<ClientRepresentative[]>(
-    project.clientRepresentatives && project.clientRepresentatives.length > 0
+    project?.clientRepresentatives && project.clientRepresentatives.length > 0
       ? project.clientRepresentatives
       : [{ id: 'rep-1', name: '', email: '' }]
   );
-  const [repeatClient, setRepeatClient] = useState<'Yes' | 'No' | ''>(project.repeatClient || '');
-  const [location, setLocation] = useState(project.location || '');
-  const [city, setCity] = useState(project.city || '');
-  const [projectType, setProjectType] = useState(project.projectType || '');
-  const [subType, setSubType] = useState(project.subType || '');
-  const [sector, setSector] = useState(project.sector || '');
+  const [repeatClient, setRepeatClient] = useState<'Yes' | 'No' | ''>(project?.repeatClient || '');
+  const [location, setLocation] = useState(project?.location || '');
+  const [city, setCity] = useState(project?.city || '');
+  const [projectType, setProjectType] = useState(project?.projectType || '');
+  const [subType, setSubType] = useState(project?.subType || '');
+  const [sector, setSector] = useState(project?.sector || '');
   const [services, setServices] = useState<string[]>(
-    project.services && project.services.length > 0 ? project.services : ['']
+    project?.services && project.services.length > 0 ? project.services : ['']
   );
-  const [scale, setScale] = useState(project.scale || 'Large');
+  const [scale, setScale] = useState(project?.scale || 'Large');
   const [plotAreaValue, setPlotAreaValue] = useState<number | ''>(
-    project.plotAreaValue !== undefined ? project.plotAreaValue : ''
+    project?.plotAreaValue !== undefined ? project.plotAreaValue : ''
   );
-  const [plotAreaUnit, setPlotAreaUnit] = useState<PlotAreaUnit>(project.plotAreaUnit || 'Sq. Ft.');
-  const [source, setSource] = useState(project.source || '');
+  const [plotAreaUnit, setPlotAreaUnit] = useState<PlotAreaUnit>(project?.plotAreaUnit || 'Sq. Ft.');
+  const [source, setSource] = useState(project?.source || '');
   const [sourcePercentage, setSourcePercentage] = useState<number | ''>(
-    project.sourcePercentage !== undefined ? project.sourcePercentage : ''
+    project?.sourcePercentage !== undefined ? project.sourcePercentage : ''
   );
-  const [bdTeam, setBdTeam] = useState<BdTeamOption | ''>(project.bdTeam || '');
-  const [salesCategory, setSalesCategory] = useState(project.salesCategory || '');
-  const [feeType, setFeeType] = useState<FeeTypeOption | ''>(project.feeType || '');
+  const [bdTeam, setBdTeam] = useState<BdTeamOption | ''>(project?.bdTeam || '');
+  const [bdPercentage, setBdPercentage] = useState<number | ''>(
+    project?.bdPercentage !== undefined ? project.bdPercentage : ''
+  );
+  const [salesCategory, setSalesCategory] = useState(project?.salesCategory || '');
+  const [feeType, setFeeType] = useState<FeeTypeOption | ''>(project?.feeType || '');
   const [tenureYears, setTenureYears] = useState<number | ''>(
-    project.tenureYears !== undefined ? project.tenureYears : ''
+    project?.tenureYears !== undefined ? project.tenureYears : ''
+  );
+  const [manHoursAllowed, setManHoursAllowed] = useState<number | ''>(
+    project?.manHoursAllowed !== undefined ? project.manHoursAllowed : ''
+  );
+  const [startDate, setStartDate] = useState(project?.startDate || '');
+  const [workCompletionPercentage, setWorkCompletionPercentage] = useState<number | ''>(
+    project?.workCompletionPercentage !== undefined ? project.workCompletionPercentage : ''
   );
   const [totalFees, setTotalFees] = useState<number | ''>(
-    project.totalFees !== undefined ? project.totalFees : ''
+    project?.totalFees !== undefined ? project.totalFees : ''
   );
-  const [team, setTeam] = useState(project.team || '');
+  const [team, setTeam] = useState(project?.team || '');
   const [fsiValue, setFsiValue] = useState<number | ''>(
-    project.fsiValue !== undefined ? project.fsiValue : ''
+    project?.fsiValue !== undefined ? project.fsiValue : ''
   );
-  const [fsiUnit, setFsiUnit] = useState<FsiUnit>(project.fsiUnit || 'Sq. Ft.');
-  const [status, setStatus] = useState<StatusOption | ''>(project.status || '');
-  const [freePitching, setFreePitching] = useState<FreePitchingOption | ''>(project.freePitching || '');
+  const [fsiUnit, setFsiUnit] = useState<FsiUnit>(project?.fsiUnit || 'Sq. Ft.');
+  const [status, setStatus] = useState<StatusOption | ''>(project?.status || '');
+  const [freePitching, setFreePitching] = useState<FreePitchingOption | ''>(project?.freePitching || '');
   const [partnerInCharge, setPartnerInCharge] = useState<PartnerInChargeOption | ''>(
-    project.partnerInCharge || ''
+    project?.partnerInCharge || ''
   );
   const [advanceAmount, setAdvanceAmount] = useState<number | ''>(
-    project.advanceAmount !== undefined ? project.advanceAmount : ''
+    project?.advanceAmount !== undefined ? project.advanceAmount : ''
   );
 
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
+
+  if (!project) return null;
 
   const handleAddRepresentative = () => {
     setClientRepresentatives((prev) => [
@@ -132,19 +149,44 @@ export const EditProjectModal: React.FC<EditProjectModalProps> = ({
     setServices((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const performSave = async (syncAfterSave: boolean = false) => {
     if (!clientName.trim()) {
       setError('Client Name is required.');
       return;
     }
+
+    const trimmedCode = projectCode.trim();
+    if (trimmedCode) {
+      if (!/^\d+$/.test(trimmedCode)) {
+        setError('Project Code must be a numeric value.');
+        return;
+      }
+      const isDuplicate = existingProjects.some(
+        (p) => p.id !== project.id && p.projectCode && p.projectCode.trim() === trimmedCode
+      );
+      if (isDuplicate) {
+        setError(`Project Code "${trimmedCode}" is already in use by another project.`);
+        return;
+      }
+    }
+
     if (!projectType) {
       setError('Project Type is required.');
       return;
     }
 
+    if (bdPercentage !== '' && (Number(bdPercentage) < 0 || Number(bdPercentage) > 100)) {
+      setError('BD Percentage (%) must be between 0 and 100.');
+      return;
+    }
+
     if (tenureYears !== '' && Number(tenureYears) < 0) {
       setError('Tenure (Years) cannot be negative.');
+      return;
+    }
+
+    if (manHoursAllowed !== '' && Number(manHoursAllowed) < 0) {
+      setError('Man-Hours Allowed cannot be negative.');
       return;
     }
 
@@ -160,6 +202,8 @@ export const EditProjectModal: React.FC<EditProjectModalProps> = ({
       const updatedRecord: ProjectRecord = {
         ...project,
         clientName: clientName.trim(),
+        projectCode: trimmedCode,
+        projectName: projectName.trim(),
         clientRepresentatives: clientRepresentatives.filter(
           (r) => r.name.trim().length > 0 || r.email.trim().length > 0
         ),
@@ -176,10 +220,16 @@ export const EditProjectModal: React.FC<EditProjectModalProps> = ({
         source: source.trim(),
         sourcePercentage: source.trim() ? (sourcePercentage === '' ? '' : Number(sourcePercentage)) : '',
         bdTeam,
+        bdPercentage: bdPercentage === '' ? '' : Number(bdPercentage),
         salesCategory: salesCategory.trim(),
         feeType,
         tenureYears: tenureYears === '' ? '' : Number(tenureYears),
+        manHoursAllowed: manHoursAllowed === '' ? '' : Number(manHoursAllowed),
+        startDate: startDate ? startDate.trim() : '',
+        workCompletionPercentage:
+          workCompletionPercentage !== '' ? Number(workCompletionPercentage) : project.workCompletionPercentage,
         totalFees: totalFees === '' ? '' : Number(totalFees),
+        paymentStatus: project.paymentStatus || 'Not Invoiced',
         team,
         fsiValue: fsiValue === '' ? '' : Number(fsiValue),
         fsiUnit,
@@ -192,11 +242,19 @@ export const EditProjectModal: React.FC<EditProjectModalProps> = ({
 
       await onSave(updatedRecord);
       onClose();
+      if (syncAfterSave && onSyncContract) {
+        onSyncContract(updatedRecord);
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to update project.');
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await performSave(false);
   };
 
   return (
@@ -227,9 +285,31 @@ export const EditProjectModal: React.FC<EditProjectModalProps> = ({
             </div>
           )}
 
-          {/* 1. Client Name */}
+          {/* Contract Connection Banner */}
+          {project.contractId && (
+            <div className="p-3.5 bg-indigo-50 border border-indigo-200 rounded-xl flex items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2.5">
+                <FileCheck2 className="w-5 h-5 text-indigo-600 shrink-0" />
+                <div>
+                  <div className="font-bold text-indigo-950 flex items-center gap-2">
+                    <span>Linked to Contract Portal: {project.contractId}</span>
+                    {project.contractStatus && (
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${getContractStatusBadge(project.contractStatus)}`}>
+                        {project.contractStatus}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-indigo-700 mt-0.5">
+                    Modifications will update the project registry. You can sync updated details to Contract Portal with preview comparison.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Client Name */}
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-[#34383B]">1. Client Name *</label>
+            <label className="text-xs font-semibold text-[#34383B]">Client Name *</label>
             <input
               type="text"
               required
@@ -239,9 +319,47 @@ export const EditProjectModal: React.FC<EditProjectModalProps> = ({
             />
           </div>
 
-          {/* 2. Client Representative */}
+          {/* Project Code (Optional) */}
+          <div className="space-y-1 pt-2 border-t border-gray-100">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-[#34383B]">
+                Project Code <span className="font-normal text-gray-400">(Optional)</span>
+              </label>
+              <span className="text-[10px] text-gray-400">Numeric only</span>
+            </div>
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              value={projectCode}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (/^\d*$/.test(val)) {
+                  setProjectCode(val);
+                }
+              }}
+              placeholder="e.g. 1042 (leave blank if not assigned)"
+              className="w-full px-3 py-2 rounded-lg border border-gray-300 text-sm font-mono focus:border-[#FF7900] focus:ring-1 focus:ring-[#FF7900] focus:outline-none"
+            />
+          </div>
+
+          {/* Project Name (Optional) */}
+          <div className="space-y-1 pt-2 border-t border-gray-100">
+            <label className="text-xs font-semibold text-[#34383B]">
+              Project Name <span className="font-normal text-gray-400">(Optional)</span>
+            </label>
+            <input
+              type="text"
+              value={projectName}
+              onChange={(e) => setProjectName(e.target.value)}
+              placeholder="e.g. Prestige Tech Cloud / Godrej Origins (leave blank if not assigned)"
+              className="w-full px-3 py-2 rounded-lg border border-gray-300 text-sm focus:border-[#FF7900] focus:ring-1 focus:ring-[#FF7900] focus:outline-none"
+            />
+          </div>
+
+          {/* Client Representative(s) */}
           <div className="space-y-2 pt-2 border-t border-gray-100">
-            <label className="text-xs font-semibold text-[#34383B]">2. Client Representative(s)</label>
+            <label className="text-xs font-semibold text-[#34383B]">Client Representative(s)</label>
             <div className="space-y-2">
               {clientRepresentatives.map((rep, idx) => (
                 <div key={rep.id} className="p-3 rounded-lg bg-gray-50 border border-gray-200 flex items-center gap-2">
@@ -474,6 +592,31 @@ export const EditProjectModal: React.FC<EditProjectModalProps> = ({
             </select>
           </div>
 
+          {/* BD Percentage (%) */}
+          <div className="space-y-1 pt-2 border-t border-gray-100">
+            <label className="text-xs font-semibold text-[#34383B]">BD Percentage (%)</label>
+            <div className="relative">
+              <input
+                type="number"
+                step="any"
+                min="0"
+                max="100"
+                value={bdPercentage}
+                onChange={(e) =>
+                  setBdPercentage(e.target.value === '' ? '' : parseFloat(e.target.value))
+                }
+                placeholder="e.g. 5"
+                className="w-full pl-3 pr-8 py-2 rounded-lg border border-gray-300 text-sm"
+              />
+              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 font-semibold text-xs">%</span>
+            </div>
+            {bdPercentage !== '' && totalFees !== '' && !isNaN(Number(totalFees)) && (
+              <p className="text-xs text-[#FF7900]">
+                Calculated BD Amount: <strong>{formatINR((Number(totalFees) * Number(bdPercentage)) / 100)}</strong>
+              </p>
+            )}
+          </div>
+
           {/* 14. Sales Category */}
           <div className="space-y-1 pt-2 border-t border-gray-100">
             <label className="text-xs font-semibold text-[#34383B]">14. Sales Category</label>
@@ -516,6 +659,59 @@ export const EditProjectModal: React.FC<EditProjectModalProps> = ({
               placeholder="e.g. 1.5, 2, 3"
               className="w-full px-3 py-2 rounded-lg border border-gray-300 text-sm"
             />
+          </div>
+
+          {/* Man-Hours Allowed */}
+          <div className="space-y-1 pt-2 border-t border-gray-100">
+            <label className="text-xs font-semibold text-[#34383B]">Man-Hours Allowed</label>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              value={manHoursAllowed}
+              onChange={(e) =>
+                setManHoursAllowed(e.target.value === '' ? '' : parseFloat(e.target.value))
+              }
+              placeholder="e.g. 1500"
+              className="w-full px-3 py-2 rounded-lg border border-gray-300 text-sm"
+            />
+          </div>
+
+          {/* Project Journey Fields: Start Date & Work Completion % */}
+          <div className="p-3 bg-orange-50/50 rounded-xl border border-orange-200/60 space-y-2 pt-2">
+            <span className="text-xs font-bold text-[#FF7900] uppercase tracking-wide block">
+              Project Journey & Timeline Controls
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] font-semibold text-gray-700 block mb-1">
+                  Project Start Date
+                </label>
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-lg border border-gray-300 text-xs bg-white"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-gray-700 block mb-1">
+                  Project Work Completed (%)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="any"
+                  value={workCompletionPercentage}
+                  onChange={(e) =>
+                    setWorkCompletionPercentage(e.target.value === '' ? '' : parseFloat(e.target.value))
+                  }
+                  placeholder="0 - 100%"
+                  className="w-full px-3 py-1.5 rounded-lg border border-gray-300 text-xs bg-white"
+                />
+              </div>
+            </div>
           </div>
 
           {/* 17. Total Fees (₹) */}
@@ -653,18 +849,32 @@ export const EditProjectModal: React.FC<EditProjectModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+              className="px-4 py-2 rounded-lg border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isSaving}
-              className="px-6 py-2 rounded-lg bg-[#FF7900] hover:bg-[#E06A00] text-white font-semibold text-xs flex items-center gap-1.5 shadow-sm"
+              className="px-5 py-2 rounded-lg bg-[#34383B] hover:bg-black text-white font-semibold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>{isSaving ? 'Saving Changes...' : 'Save Changes'}</span>
+              <span>{isSaving ? 'Saving...' : 'Save Changes'}</span>
             </button>
+            {project.contractId && onSyncContract && (
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={async () => {
+                  await performSave(true);
+                }}
+                className="px-5 py-2 rounded-lg bg-[#FF7900] hover:bg-[#E06A00] text-white font-semibold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer"
+                title="Save updates and preview differences before syncing to Contract Portal"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Save & Sync to Contract</span>
+              </button>
+            )}
           </div>
         </form>
       </div>

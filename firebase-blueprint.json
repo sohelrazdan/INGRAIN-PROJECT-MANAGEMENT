@@ -13,6 +13,14 @@
           "type": "string",
           "description": "Client or developer company name"
         },
+        "projectCode": {
+          "type": "string",
+          "description": "Optional numeric project code entered manually"
+        },
+        "projectName": {
+          "type": "string",
+          "description": "Optional manual project title or name"
+        },
         "clientRepresentatives": {
           "type": "array",
           "description": "List of client representatives with name and email"
@@ -97,6 +105,10 @@
           "type": "array",
           "description": "Array of payment milestone records"
         },
+        "associateFees": {
+          "type": "array",
+          "description": "List of external associate fee allocations (name, amount)"
+        },
         "team": {
           "type": "string",
           "description": "Assigned team"
@@ -174,6 +186,41 @@
         }
       },
       "required": ["email", "role"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Team member user record with role-based access control",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["Admin", "Director", "Editor"] },
+        "status": { "type": "string", "enum": ["Active", "Deactivated", "Archived"] },
+        "passwordHash": { "type": "string" },
+        "salt": { "type": "string" },
+        "mustChangePassword": { "type": "boolean" },
+        "lastLogin": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["fullName", "email", "role", "status", "passwordHash", "salt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and activity audit trail",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "userRole": { "type": "string" },
+        "action": { "type": "string" },
+        "entity": { "type": "string" },
+        "entityId": { "type": "string" },
+        "details": { "type": "string" },
+        "timestamp": { "type": "string" }
+      },
+      "required": ["userId", "userEmail", "userRole", "action", "entity", "timestamp"]
     }
   },
   "firestore": {
@@ -194,6 +241,18 @@
         "$ref": "#/entities/Admin"
       },
       "description": "Collection of authorized administrators"
+    },
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/User"
+      },
+      "description": "Collection of team members and access control accounts"
+    },
+    "/audit_logs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AuditLog"
+      },
+      "description": "System audit logs for user and project actions"
     }
   }
 }

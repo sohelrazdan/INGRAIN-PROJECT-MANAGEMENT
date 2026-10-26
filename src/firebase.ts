@@ -42,6 +42,32 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
+/**
+ * Recursively removes all `undefined` properties from objects and arrays,
+ * preventing FirebaseError: Function updateDoc() called with invalid data. Unsupported field value: undefined.
+ */
+export function sanitizeForFirestore<T = any>(obj: T): T {
+  if (obj === null || obj === undefined) {
+    return null as any;
+  }
+  if (Array.isArray(obj)) {
+    return obj
+      .filter((item) => item !== undefined)
+      .map((item) => (typeof item === 'object' && item !== null ? sanitizeForFirestore(item) : item)) as any;
+  }
+  if (typeof obj === 'object' && !(obj instanceof Date)) {
+    const cleaned: Record<string, any> = {};
+    for (const [key, value] of Object.entries(obj)) {
+      if (value === undefined) {
+        continue;
+      }
+      cleaned[key] = typeof value === 'object' && value !== null ? sanitizeForFirestore(value) : value;
+    }
+    return cleaned as T;
+  }
+  return obj;
+}
+
 // Connection test on boot
 export async function testConnection() {
   try {

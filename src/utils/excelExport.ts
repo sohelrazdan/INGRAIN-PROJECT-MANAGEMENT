@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { ProjectRecord } from '../types.ts';
-import { formatDateTime, calculateProjectFinancials } from './formatters.ts';
+import { formatDateTime, calculateProjectCommercialAndJourneyAnalysis } from './formatters.ts';
 
 export function exportProjectsToExcel(
   projects: ProjectRecord[],
@@ -8,7 +8,7 @@ export function exportProjectsToExcel(
 ) {
   const wb = XLSX.utils.book_new();
 
-  // 1. Sheet 1: Master Projects Table (all 23 fields + Payment tracking columns + ID + Date)
+  // 1. Sheet 1: Master Projects Table (all fields + Journey, Man-Hours, Expenses, BD/Source calculations)
   const masterData = projects.map((p) => {
     const repsSummary = p.clientRepresentatives && p.clientRepresentatives.length > 0
       ? p.clientRepresentatives.map((r) => `${r.name || 'N/A'} (${r.email || 'N/A'})`).join('; ')
@@ -18,10 +18,12 @@ export function exportProjectsToExcel(
       ? p.services.join(', ')
       : 'None';
 
-    const fin = calculateProjectFinancials(p);
+    const analysis = calculateProjectCommercialAndJourneyAnalysis(p);
 
     return {
       'Project ID': p.projectId,
+      'Project Code': p.projectCode || 'Not Assigned',
+      'Project Name': p.projectName || 'Not Assigned',
       'Client Name': p.clientName,
       'Client Representatives': repsSummary,
       'Repeat Client': p.repeatClient,
@@ -35,22 +37,38 @@ export function exportProjectsToExcel(
       'Plot Area Value': p.plotAreaValue !== '' && p.plotAreaValue !== undefined ? Number(p.plotAreaValue) : '',
       'Plot Area Unit': p.plotAreaUnit || '',
       'Source': p.source || '',
-      'Source Percentage (%)': p.sourcePercentage !== '' && p.sourcePercentage !== undefined ? `${p.sourcePercentage}%` : '',
+      'Source Percentage (%)': analysis.sourcePercentage !== null ? `${analysis.sourcePercentage}%` : 'Not Specified',
+      'Calculated Source Amount (₹)': analysis.sourceAmount !== null ? analysis.sourceAmount : 'Not Available',
       'BD Team': p.bdTeam,
+      'BD Percentage (%)': analysis.bdPercentage !== null ? `${analysis.bdPercentage}%` : 'Not Specified',
+      'Calculated BD Amount (₹)': analysis.bdAmount !== null ? analysis.bdAmount : 'Not Available',
+      'Total Associate Fees (₹)': analysis.totalAssociateFees,
+      'Total Allocations (₹)': analysis.totalAllocations !== null ? analysis.totalAllocations : 'Not Available',
+      'Fees After Allocations (₹)': analysis.feesAfterAllocations !== null ? analysis.feesAfterAllocations : 'Not Available',
+      'Total BD & Source Allocation (₹)': analysis.totalBdAndSourceAllocation !== null ? analysis.totalBdAndSourceAllocation : 'Not Available',
       'Sales Category': p.salesCategory || '',
       'Fee Type': p.feeType || '',
       'Tenure (Years)': p.tenureYears !== '' && p.tenureYears !== undefined ? Number(p.tenureYears) : '',
-      'Total Fees (₹)': fin.totalFees !== null ? fin.totalFees : '',
-      'Fees Received Till Date (₹)': fin.feesReceivedTillDate !== null ? fin.feesReceivedTillDate : '',
-      'Balance Remaining (₹)': fin.balanceRemaining !== null ? fin.balanceRemaining : '',
-      'Payment Status': fin.paymentStatus,
+      'Man-Hours Allowed': analysis.manHoursAllowed !== null ? analysis.manHoursAllowed : '',
+      'Man-Hours Consumed': analysis.manHoursConsumed,
+      'Man-Hours Remaining': analysis.manHoursRemaining !== null ? analysis.manHoursRemaining : '',
+      'Project Start Date': analysis.startDate || '',
+      'Planned End Date': analysis.plannedEndDate || '',
+      'Work Completed (%)': `${analysis.workCompletionPercentage}%`,
+      'Schedule Status': analysis.scheduleStatus,
+      'Total Fees (₹)': analysis.totalFees !== null ? analysis.totalFees : '',
+      'Fees Received Till Date (₹)': analysis.feesReceivedTillDate,
+      'Balance Remaining (₹)': analysis.balanceRemaining !== null ? analysis.balanceRemaining : '',
+      'Payment Status': analysis.paymentStatus,
+      'Total Expenses Incurred (₹)': analysis.totalExpensesIncurred,
+      'Net Project Cash Flow (₹)': analysis.netProjectCashFlow,
       'Team': p.team || '',
       'FSI Value': p.fsiValue !== '' && p.fsiValue !== undefined ? Number(p.fsiValue) : '',
       'FSI Unit': p.fsiUnit || '',
       'Status': p.status,
       'Free Pitching': p.freePitching,
       'Partner In Charge': p.partnerInCharge,
-      'Advance Amount Approx (INR)': p.advanceAmount !== '' && p.advanceAmount !== undefined ? Number(p.advanceAmount) : 0,
+      'Advance Amount Approx (₹)': p.advanceAmount !== '' && p.advanceAmount !== undefined ? Number(p.advanceAmount) : 0,
       'Submission Date & Time': formatDateTime(p.createdAt),
       'Origin': p.isHistoricalImport ? 'Excel Historical Import' : 'Portal Registration',
     };
@@ -73,14 +91,27 @@ export function exportProjectsToExcel(
     { wch: 14 }, // Plot Area Unit
     { wch: 20 }, // Source
     { wch: 20 }, // Source %
+    { wch: 24 }, // Source Amount
     { wch: 10 }, // BD Team
+    { wch: 18 }, // BD %
+    { wch: 24 }, // BD Amount
+    { wch: 28 }, // Total BD/Source
     { wch: 20 }, // Sales Cat
     { wch: 16 }, // Fee Type
     { wch: 14 }, // Tenure
+    { wch: 18 }, // Man-Hours Allowed
+    { wch: 18 }, // Man-Hours Consumed
+    { wch: 20 }, // Man-Hours Remaining
+    { wch: 18 }, // Start Date
+    { wch: 18 }, // Planned End Date
+    { wch: 18 }, // Work Completed %
+    { wch: 18 }, // Schedule Status
     { wch: 20 }, // Total Fees
     { wch: 24 }, // Received
     { wch: 22 }, // Balance
     { wch: 24 }, // Payment Status
+    { wch: 24 }, // Expenses
+    { wch: 24 }, // Net Cash Flow
     { wch: 14 }, // Team
     { wch: 14 }, // FSI Val
     { wch: 14 }, // FSI Unit
@@ -94,7 +125,7 @@ export function exportProjectsToExcel(
   wsMaster['!cols'] = masterCols;
   XLSX.utils.book_append_sheet(wb, wsMaster, 'Projects Master');
 
-  // 2. Sheet 2: Payment History (NEW REQUIREMENT: Separate Payment History worksheet)
+  // 2. Sheet 2: Payment History
   const paymentsData: Array<{
     'Project ID': string;
     'Client Name': string;
@@ -143,127 +174,108 @@ export function exportProjectsToExcel(
     }
   });
 
-  if (paymentsData.length === 0) {
-    paymentsData.push({
-      'Project ID': 'N/A',
-      'Client Name': 'No payments recorded',
-      'Payment Amount (₹)': 0,
-      'Payment Date': '—',
-      'Remarks': '—',
-      'Type': '—',
-      'Recorded By': '—',
-      'Logged At': '—',
-    });
-  }
-
   const wsPayments = XLSX.utils.json_to_sheet(paymentsData);
   wsPayments['!cols'] = [
     { wch: 22 },
     { wch: 30 },
-    { wch: 20 },
+    { wch: 22 },
     { wch: 16 },
     { wch: 35 },
     { wch: 20 },
-    { wch: 16 },
+    { wch: 18 },
     { wch: 24 },
   ];
   XLSX.utils.book_append_sheet(wb, wsPayments, 'Payment History');
 
-  // 3. Sheet 3: Client Representatives
-  const repsData: Array<{
+  // 3. Sheet 3: Project Expenses Ledger
+  const expensesData: Array<{
     'Project ID': string;
     'Client Name': string;
-    'Representative Name': string;
-    'Email ID': string;
-  }> = [];
-
-  projects.forEach((p) => {
-    if (p.clientRepresentatives && p.clientRepresentatives.length > 0) {
-      p.clientRepresentatives.forEach((r) => {
-        repsData.push({
-          'Project ID': p.projectId,
-          'Client Name': p.clientName,
-          'Representative Name': r.name || '',
-          'Email ID': r.email || '',
-        });
-      });
-    }
-  });
-
-  const wsReps = XLSX.utils.json_to_sheet(repsData.length > 0 ? repsData : [{ 'Project ID': 'None', 'Client Name': 'None', 'Representative Name': 'None', 'Email ID': 'None' }]);
-  wsReps['!cols'] = [{ wch: 22 }, { wch: 30 }, { wch: 28 }, { wch: 32 }];
-  XLSX.utils.book_append_sheet(wb, wsReps, 'Client Representatives');
-
-  // 4. Sheet 4: Services Breakdown
-  const servicesData: Array<{
-    'Project ID': string;
-    'Client Name': string;
-    'Service': string;
-    'Project Type': string;
-    'BD Team': string;
+    'Expense Date': string;
+    'Category': string;
+    'Amount (₹)': number;
+    'Description': string;
+    'Vendor / Payee': string;
     'Status': string;
+    'Recorded By': string;
   }> = [];
 
   projects.forEach((p) => {
-    if (p.services && p.services.length > 0) {
-      p.services.forEach((srv) => {
-        servicesData.push({
+    if (Array.isArray(p.expenses) && p.expenses.length > 0) {
+      p.expenses.forEach((exp) => {
+        expensesData.push({
           'Project ID': p.projectId,
           'Client Name': p.clientName,
-          'Service': srv,
-          'Project Type': p.projectType,
-          'BD Team': p.bdTeam,
-          'Status': p.status,
+          'Expense Date': exp.date,
+          'Category': exp.category,
+          'Amount (₹)': Number(exp.amount),
+          'Description': exp.description,
+          'Vendor / Payee': exp.vendorOrPayee || '',
+          'Status': exp.status,
+          'Recorded By': exp.recordedBy || 'Admin',
         });
       });
     }
   });
 
-  const wsServices = XLSX.utils.json_to_sheet(servicesData.length > 0 ? servicesData : [{ 'Project ID': 'None', 'Client Name': 'None', 'Service': 'None', 'Project Type': 'None', 'BD Team': 'None', 'Status': 'None' }]);
-  wsServices['!cols'] = [{ wch: 22 }, { wch: 30 }, { wch: 35 }, { wch: 20 }, { wch: 12 }, { wch: 24 }];
-  XLSX.utils.book_append_sheet(wb, wsServices, 'Project Services');
+  if (expensesData.length > 0) {
+    const wsExpenses = XLSX.utils.json_to_sheet(expensesData);
+    wsExpenses['!cols'] = [
+      { wch: 22 },
+      { wch: 30 },
+      { wch: 16 },
+      { wch: 25 },
+      { wch: 20 },
+      { wch: 35 },
+      { wch: 25 },
+      { wch: 14 },
+      { wch: 18 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsExpenses, 'Expenses Ledger');
+  }
 
-  // 5. Sheet 5: Executive Financial Summary
-  let totalFeesSum = 0;
-  let totalReceivedSum = 0;
-  let totalBalanceSum = 0;
-  let totalAdvanceSum = 0;
-  let fullyPaidCount = 0;
-  let partiallyPaidCount = 0;
-  let unpaidCount = 0;
-  let missingPaymentCount = 0;
+  // 4. Sheet 4: Summary KPIs
+  let totalBooked = 0;
+  let totalReceived = 0;
+  let totalPending = 0;
+  let totalExpenses = 0;
+  let totalManHoursAllowed = 0;
+  let totalManHoursConsumed = 0;
+  let behindSchedule = 0;
 
   projects.forEach((p) => {
-    const fin = calculateProjectFinancials(p);
-    if (fin.totalFees !== null) totalFeesSum += fin.totalFees;
-    if (fin.feesReceivedTillDate !== null) totalReceivedSum += fin.feesReceivedTillDate;
-    if (fin.balanceRemaining !== null) totalBalanceSum += fin.balanceRemaining;
-    if (typeof p.advanceAmount === 'number') totalAdvanceSum += p.advanceAmount;
-
-    if (fin.paymentStatus === 'Fully Paid') fullyPaidCount++;
-    else if (fin.paymentStatus === 'Partially Paid') partiallyPaidCount++;
-    else if (fin.paymentStatus === 'Unpaid') unpaidCount++;
-    else missingPaymentCount++;
+    const a = calculateProjectCommercialAndJourneyAnalysis(p);
+    if (a.totalFees !== null) totalBooked += a.totalFees;
+    totalReceived += a.feesReceivedTillDate;
+    if (a.balanceRemaining !== null && a.balanceRemaining > 0) {
+      totalPending += a.balanceRemaining;
+    }
+    totalExpenses += a.totalExpensesIncurred;
+    if (a.manHoursAllowed !== null) totalManHoursAllowed += a.manHoursAllowed;
+    totalManHoursConsumed += a.manHoursConsumed;
+    if (a.scheduleStatus === 'Behind Schedule') behindSchedule++;
   });
 
-  const summaryData = [
-    { 'Metric': 'Total Registered Projects', 'Value': projects.length },
-    { 'Metric': 'Total Contract Fees (INR)', 'Value': totalFeesSum },
-    { 'Metric': 'Total Fees Received (INR)', 'Value': totalReceivedSum },
-    { 'Metric': 'Total Outstanding Balance (INR)', 'Value': totalBalanceSum },
-    { 'Metric': 'Total Approx. Advance Amount (INR)', 'Value': totalAdvanceSum },
-    { 'Metric': 'Projects Fully Paid', 'Value': fullyPaidCount },
-    { 'Metric': 'Projects Partially Paid', 'Value': partiallyPaidCount },
-    { 'Metric': 'Projects Unpaid', 'Value': unpaidCount },
-    { 'Metric': 'Projects With Missing Payment Data', 'Value': missingPaymentCount },
-    { 'Metric': 'Report Generated At', 'Value': new Date().toLocaleString() },
+  const summarySheetData = [
+    { KPI: 'Total Projects Registered', Value: projects.length },
+    { KPI: 'Total Contracted / Booked Fees (₹)', Value: totalBooked },
+    { KPI: 'Total Fees Received Till Date (₹)', Value: totalReceived },
+    { KPI: 'Total Outstanding Balance (₹)', Value: totalPending },
+    { KPI: 'Total Direct Project Expenses (₹)', Value: totalExpenses },
+    { KPI: 'Net Portfolio Cash Inflow (₹)', Value: totalReceived - totalExpenses },
+    { KPI: 'Total Man-Hours Allocated', Value: totalManHoursAllowed },
+    { KPI: 'Total Man-Hours Consumed', Value: totalManHoursConsumed },
+    { KPI: 'Projects Flagged Behind Schedule', Value: behindSchedule },
   ];
 
-  const wsSummary = XLSX.utils.json_to_sheet(summaryData);
-  wsSummary['!cols'] = [{ wch: 38 }, { wch: 25 }];
-  XLSX.utils.book_append_sheet(wb, wsSummary, 'Executive Financial Summary');
+  const wsSummary = XLSX.utils.json_to_sheet(summarySheetData);
+  wsSummary['!cols'] = [{ wch: 35 }, { wch: 25 }];
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Executive Summary');
 
-  // Trigger download
-  const dateStr = new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(wb, `${filenamePrefix}_${dateStr}.xlsx`);
+  const now = new Date();
+  const dateStr = now.toISOString().slice(0, 10);
+  const timeStr = now.toTimeString().slice(0, 8).replace(/:/g, '-');
+  const filename = `${filenamePrefix}_${dateStr}_${timeStr}.xlsx`;
+
+  XLSX.writeFile(wb, filename);
 }
